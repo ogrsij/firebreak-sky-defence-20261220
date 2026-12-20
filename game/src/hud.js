@@ -1,7 +1,7 @@
 // FIREBREAK instruments and screens: gauges, fire map, mission brief with
 // defence priorities, and the graded debrief.
 import { W, H } from './render.js';
-import { ASSETS, CELL, GRID, LAKE, RUNWAY, WORLD } from './world.js';
+import { ASSETS, CELL, GRID, LAKE, RUNWAY, WORLD, terrainHeight, groundKind, hash2 } from './world.js';
 import { clamp, compass } from './flight.js';
 
 const INK = '#f3e8d2', GOLD = '#d8b878', PANEL = 'rgba(14,18,24,0.78)';
@@ -67,12 +67,13 @@ export function drawHud(ctx, state) {
   panel(ctx, W - 238, 16, 220, 62);
   text(ctx, `WIND ${windComp.name} ${m.wind} m/s`, W - 128, 42, 15, BLUE, 'center', 800);
   text(ctx, 'fire runs downwind', W - 128, 64, 11.5, '#cbbd9d', 'center');
-  // Gauges bottom-left.
-  panel(ctx, 18, H - 150, 386, 132);
+  const cockpit = state.view === 'cockpit';
+  // Gauges bottom-left (chase view; cockpit has panel dials).
+  if (!cockpit) { panel(ctx, 18, H - 150, 386, 132);
   gauge(ctx, 84, H - 92, 42, p.speed * 3.6 / 300, 'SPD km/h', String(Math.round(p.speed * 3.6)), INK);
   gauge(ctx, 190, H - 92, 42, agl / 900, 'ALT m', String(agl), GOLD);
   gauge(ctx, 296, H - 92, 42, clamp((p.vs + 12) / 24, 0, 1), 'V/S m/s', p.vs.toFixed(1),
-    p.vs < -6 ? RED : GREEN);
+    p.vs < -6 ? RED : GREEN); }
   // Tank, fuel, damage bottom-right.
   panel(ctx, W - 330, H - 150, 312, 132);
   bar(ctx, W - 306, H - 122, 264, 20, p.water / p.tankCap, BLUE,
@@ -105,30 +106,59 @@ function bar(ctx, x, y, w, h, frac, col, label) {
   ctx.beginPath(); ctx.roundRect(x, y, w, h, 5); ctx.fill();
   ctx.fillStyle = col;
   if (frac > 0.01) { ctx.beginPath(); ctx.roundRect(x, y, w * clamp(frac, 0, 1), h, 5); ctx.fill(); }
-  text(ctx, label, x + w / 2, y + h - 4.5, 11.5, '#10141a', 'center', 800);
+  ctx.font = '800 11.5px system-ui, sans-serif'; ctx.textAlign = 'center';
+  ctx.strokeStyle = 'rgba(8,12,16,0.92)'; ctx.lineWidth = 3.4; ctx.lineJoin = 'round';
+  ctx.strokeText(label, x + w / 2, y + h - 4.5);
+  ctx.fillStyle = '#ffffff'; ctx.fillText(label, x + w / 2, y + h - 4.5);
 }
 
 export function drawFireMap(ctx, state, x, y, w, h, big = false) {
   panel(ctx, x, y, w, h, 10);
   const sx = v => x + 8 + v / WORLD * (w - 16);
   const sy = v => y + h - 8 - v / WORLD * (h - 16);
-  ctx.fillStyle = '#274434';
-  ctx.fillRect(x + 8, y + 8, w - 16, h - 16);
-  ctx.fillStyle = '#3d7ea6';                                     // lake
+  // Terrain base: forest variation, high ground paler, contour hints.
+  const tiles = big ? 56 : 36;
+  const tw = (w - 16) / tiles, th2 = (h - 16) / tiles;
+  for (let j = 0; j < tiles; j++) for (let i = 0; i < tiles; i++) {
+    const wx = (i + 0.5) / tiles * WORLD, wy = (j + 0.5) / tiles * WORLD;
+    const kind = groundKind(wx, wy);
+    const hh = terrainHeight(wx, wy);
+    let col;
+    if (kind === 'water') col = '#2e6f9e';
+    else if (kind === 'runway') col = '#6e6a62';
+    else if (kind === 'rock') col = '#7d7468';
+    else if (kind === 'alpine') col = hh > 620 ? '#c8d2d8' : '#8a9a8c';
+    else if (kind === 'settled') col = '#9a8a5e';
+    else col = ['#2c5236', '#335c3a', '#2a4c34', '#3a6440'][Math.floor(hash2(i, j) * 4)];
+    ctx.fillStyle = col;
+    ctx.fillRect(x + 8 + i * tw, y + h - 8 - (j + 1) * th2, tw + 0.6, th2 + 0.6);
+    if (big && kind !== 'water' && Math.floor(hh / 140) !== Math.floor(terrainHeight(wx + 90, wy) / 140)) {
+      ctx.fillStyle = 'rgba(240,230,200,0.16)';
+      ctx.fillRect(x + 8 + i * tw, y + h - 8 - (j + 1) * th2, tw, 1.2);
+    }
+  }
+  ctx.strokeStyle = 'rgba(190,228,250,0.55)'; ctx.lineWidth = 1.4;  // shoreline
   ctx.beginPath();
   ctx.ellipse(sx(LAKE.x), sy(LAKE.y), LAKE.rx / WORLD * (w - 16), LAKE.ry / WORLD * (h - 16), 0, 0, 7);
-  ctx.fill();
+  ctx.stroke();
   const cw = (w - 16) / GRID, ch = (h - 16) / GRID;
   for (let gy = 0; gy < GRID; gy++) for (let gx = 0; gx < GRID; gx++) {
     const c = state.fire.cells[gy * GRID + gx];
     if (c === 0 || c === 4) continue;
-    ctx.fillStyle = c === 1 ? '#f06423' : c === 2 ? '#191512' : '#2e6b7a';
+    ctx.fillStyle = c === 1 ? (hash2(gx, gy) > 0.5 ? '#f06423' : '#ffb03a') : c === 2 ? '#16120f' : '#2e7d96';
     ctx.fillRect(x + 8 + gx * cw, y + h - 8 - (gy + 1) * ch, Math.max(1.4, cw), Math.max(1.4, ch));
   }
   for (const a of ASSETS) {
     ctx.fillStyle = '#ffe9bd';
     ctx.beginPath(); ctx.arc(sx(a.x), sy(a.y), big ? 5 : 3.4, 0, 7); ctx.fill();
-    if (big) text(ctx, a.name, sx(a.x) + 9, sy(a.y) + 4, 13, INK);
+    if (big) {
+      ctx.font = '600 13px system-ui, sans-serif';
+      const tw3 = ctx.measureText(a.name).width;
+      const lx = Math.min(sx(a.x) + 9, x + w - tw3 - 14);
+      ctx.fillStyle = 'rgba(10,16,22,0.66)';
+      ctx.fillRect(lx - 4, sy(a.y) - 10, tw3 + 8, 19);
+      text(ctx, a.name, lx, sy(a.y) + 4, 13, INK);
+    }
   }
   ctx.save();                                                    // runway
   ctx.translate(sx(RUNWAY.x), sy(RUNWAY.y)); ctx.rotate(-RUNWAY.heading);
@@ -142,14 +172,34 @@ export function drawFireMap(ctx, state, x, y, w, h, big = false) {
   ctx.closePath(); ctx.fill();
   ctx.restore(); }
   // Wind arrow.
-  const wx = x + w - 30, wy = y + 30;
-  ctx.strokeStyle = BLUE; ctx.lineWidth = 2.4;
+  const wx = x + w - 34, wy = y + 34;
+  ctx.fillStyle = 'rgba(10,16,22,0.72)';
+  ctx.beginPath(); ctx.arc(wx, wy, 21, 0, 7); ctx.fill();
+  const wd = state.mission.windDir;
+  const tipX = wx + Math.sin(wd) * 14, tipY = wy - Math.cos(wd) * 14;
+  ctx.strokeStyle = BLUE; ctx.lineWidth = 3; ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(wx - Math.sin(state.mission.windDir) * 13, wy + Math.cos(state.mission.windDir) * 13);
-  ctx.lineTo(wx + Math.sin(state.mission.windDir) * 13, wy - Math.cos(state.mission.windDir) * 13);
-  ctx.stroke();
-  text(ctx, 'WIND', wx, wy + 30, 9.5, BLUE, 'center', 800);
+  ctx.moveTo(wx - Math.sin(wd) * 12, wy + Math.cos(wd) * 12);
+  ctx.lineTo(tipX, tipY); ctx.stroke();
+  ctx.fillStyle = BLUE;
+  ctx.beginPath();
+  ctx.moveTo(tipX + Math.sin(wd) * 6, tipY - Math.cos(wd) * 6);
+  ctx.lineTo(tipX + Math.cos(wd) * 6.4, tipY + Math.sin(wd) * 6.4);
+  ctx.lineTo(tipX - Math.cos(wd) * 6.4, tipY - Math.sin(wd) * 6.4);
+  ctx.closePath(); ctx.fill();
+  text(ctx, 'WIND', wx, wy + 34, 9.5, BLUE, 'center', 800);
   if (!big) text(ctx, 'FIRE MAP', x + 16, y + 24, 11, GOLD, 'left', 800);
+  if (big) {
+    const items = [['#f06423', 'burning'], ['#16120f', 'burned'], ['#2e7d96', 'soaked'], ['#2e6f9e', 'lake']];
+    let lx = x + 16;
+    ctx.fillStyle = 'rgba(10,16,22,0.72)';
+    ctx.fillRect(x + 10, y + h - 36, 352, 26);
+    for (const [col, lab] of items) {
+      ctx.fillStyle = col; ctx.fillRect(lx, y + h - 29, 13, 13);
+      text(ctx, lab, lx + 18, y + h - 18, 12, INK);
+      lx += 18 + ctx.measureText(lab).width + 22;
+    }
+  }
 }
 
 export function drawMenu(ctx, state) {
