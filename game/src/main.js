@@ -1,0 +1,308 @@
+// FIREBREAK main: game state, input, mission flow, scoring and career.
+import { MISSIONS, FireGrid, ASSETS, terrainHeight, groundKind } from './world.js';
+import { Aircraft, clamp } from './flight.js';
+import { Renderer, W, H } from './render.js';
+import { drawHud, drawMenu, drawBrief, drawDebrief } from './hud.js';
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const renderer = new Renderer(ctx);
+
+function loadCareer() {
+  try {
+    const raw = localStorage.getItem('firebreak-career-v1');
+    if (raw) return JSON.parse(raw);
+  } catch (e) { /* private mode */ }
+  return { credits: 0, unlocked: 0, best: {}, upgrades: { tank: 0, engine: 0, armour: 0 }, damageCarry: 0 };
+}
+const state = {
+  screen: 'menu', missions: MISSIONS, missionIndex: 0, mission: MISSIONS[0],
+  priority: 'village', career: loadCareer(), view: 'chase', paused: false, muted: false,
+  time: 0, timeLeft: 0, parcels: [], splashes: [], trace: [], message: '', messageUntil: 0,
+  objective: '', groundBelow: 0, heatBelow: 0, aim: null, result: null,
+  menuRects: [], briefRects: [], fire: null, plane: null, fireTimer: 0, traceTimer: 0,
+  seed: 1234567,
+};
+function rand() { state.seed = (state.seed * 1103515245 + 12345) & 0x7fffffff; return state.seed / 0x7fffffff; }
+function saveCareer() {
+  try { localStorage.setItem('firebreak-career-v1', JSON.stringify(state.career)); } catch (e) { /* ignore */ }
+}
+function say(msg, secs = 3.4) { state.message = msg; state.messageUntil = state.time + secs; }
+
+// ---- audio: engine hum and drop whoosh, generated, no files ---------------
+let audio = null;
+function ensureAudio() {
+  if (audio || state.muted) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ac = new AC();
+    const osc = ac.createOscillator(); osc.type = 'sawtooth'; osc.frequency.value = 62;
+    const gain = ac.createGain(); gain.gain.value = 0;
+    const filter = ac.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 420;
+    osc.connect(filter).connect(gain).connect(ac.destination); osc.start();
+    audio = { ac, osc, gain };
+  } catch (e) { audio = null; }
+}
+function whoosh() {
+  if (!audio) return;
+  const { ac } = audio;
+  const buf = ac.createBuffer(1, ac.sampleRate * 0.7, ac.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
+  const src = ac.createBufferSource(); src.buffer = buf;
+  const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 900;
+  const g = ac.createGain(); g.gain.value = 0.24;
+  src.connect(f).connect(g).connect(ac.destination); src.start();
+}
+
+// ---- mission flow ----------------------------------------------------------
+function briefMission(i) {
+  state.missionIndex = i;
+  state.mission = MISSIONS[i];
+  state.fire = new FireGrid(state.mission, 11 + i * 7);
+  state.screen = 'brief';
+}
+function startMission() {
+  const m = state.mission;
+  state.fire = new FireGrid(m, 11 + state.missionIndex * 7);
+  state.plane = new Aircraft(m, state.career.upgrades);
+  if (state.career.damageCarry > 0) {
+    state.plane.damage.wing = state.career.damageCarry;
+    state.plane.damage.gear = state.career.damageCarry * 0.7;
+  }
+  state.timeLeft = m.time;
+  state.parcels = []; state.splashes = []; state.trace = [];
+  state.fireTimer = 0; state.traceTimer = 0; state.paused = false;
+  state.screen = 'play';
+  updateObjective();
+  say('Throttle up with W — rotate at 150 km/h', 5);
+  ensureAudio();
+}
+function updateObjective() {
+  const p = state.plane;
+  if (!p) { state.objective = ''; return; }
+  const burning = state.fire.burningCount();
+  if (p.crashed) state.objective = 'Aircraft down';
+  else if (burning === 0) state.objective = 'Fire out — land at the strip to finish';
+  else if (p.water >= 8) state.objective = 'Drop on the head of the fire (aim ring)';
+  else if (p.onGround && p.speed < 5 && state.timeLeft < state.mission.time - 20)
+    state.objective = 'Landed — ENTER ends the sortie';
+  else state.objective = 'Skim the lake to scoop, then climb to the front';
+}
+function finishMission(reason) {
+  const p = state.plane, fire = state.fire;
+  const assets = ASSETS.map(a => ({
+    ...a, ...fire.assetState(a), priority: a.id === state.priority,
+  }));
+  let weighted = 0, totalW = 0;
+  for (const a of assets) {
+    const w = a.value * (a.priority ? 2 : 1);
+    weighted += a.savedPct * w; totalW += w;
+  }
+  const assetScore = weighted / totalW;
+  const burnedPenalty = clamp(fire.burnedHa / 26, 0, 34);
+  const efficiency = fire.drops ? clamp(fire.extinguished / (fire.drops * 9), 0, 1) * 10 : 0;
+  const landingBonus = p.landing ? p.landing.score / 100 * 8 : 0;
+  let score = Math.round(clamp(assetScore * 0.78 + efficiency + landingBonus + 6 - burnedPenalty * 0.45, 0, 100));
+  if (p.crashed) score = Math.min(score, 38);
+  const rank = score >= 92 ? 'S — VALLEY LEGEND' : score >= 82 ? 'A — FIREBREAK ACE' :
+    score >= 70 ? 'B — LINE HELD' : score >= 55 ? 'C — COSTLY SAVE' : 'D — THE VALLEY BURNS';
+  const credits = Math.round(score * 1.6 + assets.filter(a => a.savedPct > 85).length * 25);
+  state.result = {
+    title: p.crashed ? 'AIRCRAFT DOWN' : fire.burningCount() === 0 ? 'FIRE OUT — VALLEY SAVED' : 'SORTIE COMPLETE',
+    subtitle: reason,
+    success: !p.crashed && score >= 55,
+    score, rank, credits,
+    burnedHa: fire.burnedHa, protectedHa: fire.protectedHa(),
+    drops: fire.drops, waterUsed: fire.waterUsed, extinguished: fire.extinguished,
+    landing: p.landing, damage: p.damageTotal(), assets,
+    advice: p.crashed ? 'Advice: respect the thermals — cross the front high, drop, and climb away.' :
+      fire.drops === 0 ? 'Advice: scoop low and slow over the lake, then climb before the drop.' :
+      efficiency < 4 ? 'Advice: drop lower and slower, upwind of the head — the aim ring shows drift.' :
+      'Advice: wet lines ahead of the wind stop more fire than chasing flames.',
+  };
+  state.career.credits += credits;
+  state.career.damageCarry = p.crashed ? 45 : Math.round(p.damageTotal() * 0.55);
+  const prev = state.career.best[state.missionIndex];
+  if (!prev || score > prev.score) state.career.best[state.missionIndex] = { score, rank };
+  if (score >= 50 && state.missionIndex >= state.career.unlocked)
+    state.career.unlocked = Math.min(MISSIONS.length - 1, state.missionIndex + 1);
+  saveCareer();
+  state.screen = 'debrief';
+}
+
+// ---- input -----------------------------------------------------------------
+const keys = {};
+let mouseSteer = null;
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  ensureAudio();
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+  if (state.screen === 'menu') {
+    if (e.code === 'Digit1') buyUpgrade('tank', 120);
+    if (e.code === 'Digit2') buyUpgrade('engine', 120);
+    if (e.code === 'Digit3') buyUpgrade('armour', 100);
+    if (e.code === 'KeyR' && state.career.credits >= 60 && state.career.damageCarry > 0) {
+      state.career.credits -= 60; state.career.damageCarry = 0; saveCareer();
+    }
+  } else if (state.screen === 'brief') {
+    if (e.code === 'Enter') startMission();
+    if (e.code === 'Escape') state.screen = 'menu';
+  } else if (state.screen === 'play') {
+    if (e.code === 'Space') dropWater();
+    if (e.code === 'KeyC') state.view = state.view === 'chase' ? 'cockpit' : 'chase';
+    if (e.code === 'KeyP') state.paused = !state.paused;
+    if (e.code === 'KeyM') { state.muted = !state.muted; if (audio) audio.gain.gain.value = 0; }
+    if (e.code === 'Enter' && state.plane.onGround && state.plane.speed < 6 &&
+        state.timeLeft < state.mission.time - 15) finishMission('You brought her home.');
+    if (e.code === 'Escape') state.screen = 'menu';
+  } else if (state.screen === 'debrief') {
+    if (e.code === 'Enter' || e.code === 'Escape') state.screen = 'menu';
+  }
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+function buyUpgrade(kind, cost) {
+  const up = state.career.upgrades;
+  if (up[kind] >= 3 || state.career.credits < cost) return;
+  state.career.credits -= cost; up[kind]++; saveCareer();
+}
+function canvasPos(e) {
+  const r = canvas.getBoundingClientRect();
+  const t = e.touches ? e.touches[0] : e;
+  return { x: (t.clientX - r.left) / r.width * W, y: (t.clientY - r.top) / r.height * H };
+}
+canvas.addEventListener('pointerdown', e => {
+  ensureAudio();
+  const pos = canvasPos(e);
+  if (state.screen === 'menu') {
+    const hit = state.menuRects.find(r => pos.x > r.x && pos.x < r.x + r.w && pos.y > r.y && pos.y < r.y + r.h);
+    if (hit) briefMission(hit.i);
+  } else if (state.screen === 'brief') {
+    const hit = state.briefRects.find(r => pos.x > r.x && pos.x < r.x + r.w && pos.y > r.y && pos.y < r.y + r.h);
+    if (hit) { if (hit.id === '__fly') startMission(); else state.priority = hit.id; }
+  } else if (state.screen === 'play') {
+    mouseSteer = pos;
+  } else if (state.screen === 'debrief') {
+    state.screen = 'menu';
+  }
+});
+canvas.addEventListener('pointermove', e => { if (mouseSteer) mouseSteer = canvasPos(e); });
+addEventListener('pointerup', () => { mouseSteer = null; });
+canvas.addEventListener('dblclick', () => { if (state.screen === 'play') dropWater(); });
+
+function dropWater() {
+  if (state.screen !== 'play' || state.paused) return;
+  const env = environment();
+  const parcel = state.plane.releaseWater(env);
+  if (parcel) {
+    parcel.seed = Math.floor(rand() * 9999);
+    state.parcels.push(parcel);
+    whoosh();
+  } else if (state.plane.water < 8) say('Tank empty — scoop the lake', 2.2);
+}
+
+// ---- simulation ------------------------------------------------------------
+function environment() {
+  const m = state.mission;
+  const gust = 1 + Math.sin(state.time * 0.7) * 0.3 * m.gusts + Math.sin(state.time * 2.3) * 0.14 * m.gusts;
+  return {
+    windX: Math.sin(m.windDir) * m.wind * gust,
+    windY: Math.cos(m.windDir) * m.wind * gust,
+    turbulence: state.heatBelow * 1.6 + m.gusts * 0.24,
+    gusts: m.gusts, heatBelow: state.heatBelow, time: state.time,
+  };
+}
+function heatUnder(x, y) {
+  let heat = 0;
+  for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+    const idx = state.fire.idx(x + i * 100, y + j * 100);
+    if (idx >= 0 && state.fire.cells[idx] === 1) heat += state.fire.heat[idx] * (i || j ? 0.35 : 1);
+  }
+  return clamp(heat, 0, 1.6);
+}
+function step(dt) {
+  state.time += dt;
+  if (state.screen !== 'play' || state.paused) return;
+  const p = state.plane;
+  state.timeLeft -= dt;
+  const input = {
+    pitch: (keys.ArrowUp || keys.KeyI ? 1 : 0) - (keys.ArrowDown || keys.KeyK ? 1 : 0),
+    roll: (keys.ArrowRight || keys.KeyL ? 1 : 0) - (keys.ArrowLeft || keys.KeyJ ? 1 : 0),
+    yaw: (keys.KeyE ? 1 : 0) - (keys.KeyQ ? 1 : 0),
+    throttleDelta: (keys.KeyW || keys.ShiftLeft ? 1 : 0) - (keys.KeyS || keys.ControlLeft ? 1 : 0),
+  };
+  if (mouseSteer) {
+    input.roll = clamp((mouseSteer.x - W / 2) / 300, -1, 1);
+    input.pitch = clamp((H * 0.52 - mouseSteer.y) / 260, -1, 1);
+  }
+  state.groundBelow = terrainHeight(p.x, p.y);
+  state.heatBelow = heatUnder(p.x, p.y);
+  const env = environment();
+  p.step(dt, input, env);
+  state.aim = p.water >= 8 && !p.onGround ? p.aimPoint(env) : null;
+  // Falling water parcels.
+  for (const w of state.parcels) {
+    w.vz -= 9.8 * dt;
+    w.vx += (env.windX - w.vx) * dt * 0.55;
+    w.vy += (env.windY - w.vy) * dt * 0.55;
+    w.x += w.vx * dt; w.y += w.vy * dt; w.alt += w.vz * dt;
+    if (w.alt <= terrainHeight(w.x, w.y) + 4) {
+      const dropAlt = Math.max(0, p.alt - terrainHeight(w.x, w.y));
+      const quality = clamp(1.25 - dropAlt / 520, 0.3, 1.15) * clamp(1.2 - p.speed / 130, 0.45, 1.1);
+      const killed = state.fire.dropWater(w.x, w.y, 150 + w.amount * 0.55, (w.amount / 55) * quality);
+      state.splashes.push({ x: w.x, y: w.y, t: state.time });
+      say(killed > 2 ? `Direct hit — ${killed} cells doused` : killed > 0 ? 'Splash on the edge' :
+        'Missed the front — check the aim ring', 2.6);
+      w.done = true;
+    }
+  }
+  state.parcels = state.parcels.filter(w => !w.done);
+  state.splashes = state.splashes.filter(s => state.time - s.t < 1.4);
+  // Fire spreads twice a second.
+  state.fireTimer += dt;
+  while (state.fireTimer > 0.5) { state.fireTimer -= 0.5; state.fire.tick(rand); }
+  state.traceTimer += dt;
+  if (state.traceTimer > 0.8) {
+    state.traceTimer = 0;
+    state.trace.push({ alt: Math.max(0, p.alt - state.groundBelow), water: p.water });
+    if (state.trace.length > 420) state.trace.shift();
+  }
+  if (audio && !state.muted) {
+    audio.osc.frequency.value = 48 + p.throttle * 74 + p.speed * 0.22;
+    audio.gain.gain.value = p.crashed ? 0 : 0.016 + p.throttle * 0.05;
+  }
+  updateObjective();
+  if (p.crashed) finishMission(p.crashReason + '. The valley fights on without you.');
+  else if (state.timeLeft <= 0) finishMission('Darkness grounded the fleet.');
+  else if (state.fire.burningCount() === 0 && p.onGround && p.speed < 6 && state.timeLeft < state.mission.time - 30)
+    finishMission('Every flame is out and you are home.');
+}
+
+// ---- frame -----------------------------------------------------------------
+let last = performance.now();
+function frame(now) {
+  const dt = clamp((now - last) / 1000, 0.001, 0.05);
+  last = now;
+  step(dt);
+  if (state.screen === 'menu') drawMenu(ctx, state);
+  else if (state.screen === 'brief') drawBrief(ctx, state);
+  else if (state.screen === 'debrief') drawDebrief(ctx, state);
+  else {
+    renderer.drawScene(state);
+    drawHud(ctx, state);
+    if (state.paused) {
+      ctx.fillStyle = 'rgba(10,14,18,0.55)'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#ffe9bd'; ctx.font = '800 44px system-ui, sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('PAUSED — P to resume', W / 2, H / 2);
+    }
+    if (state.plane.onGround && state.plane.speed < 4 && state.timeLeft > state.mission.time - 8) {
+      ctx.fillStyle = 'rgba(14,18,24,0.78)';
+      ctx.beginPath(); ctx.roundRect(W / 2 - 330, H - 238, 660, 54, 10); ctx.fill();
+      ctx.fillStyle = '#ffe9bd'; ctx.font = '700 19px system-ui, sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('Hold W for full throttle · pull ↑ at 150 km/h · C cockpit · SPACE drop', W / 2, H - 204);
+    }
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);

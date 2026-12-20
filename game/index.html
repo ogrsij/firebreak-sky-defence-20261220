@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FIREBREAK — The Sky Is Our Last Line of Defence</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #10161d; overflow: hidden; }
+  #wrap { height: 100%; display: grid; place-items: center; }
+  canvas { width: min(100vw, 177.78vh); height: min(56.25vw, 100vh); display: block;
+           box-shadow: 0 18px 70px rgba(0,0,0,.55); touch-action: none; }
+  #rotate { display: none; color: #ffe9bd; font: 600 15px system-ui, sans-serif;
+            text-align: center; padding: 10px; }
+  @media (orientation: portrait) { #rotate { display: block; } }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div>
+    <canvas id="game" width="1280" height="720"></canvas>
+    <div id="rotate">ROTATE FOR A WIDER SKY — landscape plays best</div>
+  </div>
+</div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

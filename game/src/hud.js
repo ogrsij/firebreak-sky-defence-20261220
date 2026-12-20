@@ -1,0 +1,271 @@
+// FIREBREAK instruments and screens: gauges, fire map, mission brief with
+// defence priorities, and the graded debrief.
+import { W, H } from './render.js';
+import { ASSETS, CELL, GRID, LAKE, RUNWAY, WORLD } from './world.js';
+import { clamp, compass } from './flight.js';
+
+const INK = '#f3e8d2', GOLD = '#d8b878', PANEL = 'rgba(14,18,24,0.78)';
+const RED = '#e86a4a', BLUE = '#8fd0f2', GREEN = '#8fd49a';
+
+function panel(ctx, x, y, w, h, r = 10) {
+  ctx.fillStyle = PANEL;
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill();
+  ctx.strokeStyle = 'rgba(216,184,120,0.55)'; ctx.lineWidth = 1.4; ctx.stroke();
+}
+function text(ctx, s, x, y, size = 15, col = INK, align = 'left', weight = 600) {
+  ctx.fillStyle = col; ctx.textAlign = align;
+  ctx.font = `${weight} ${size}px system-ui, sans-serif`;
+  ctx.fillText(s, x, y);
+}
+function gauge(ctx, x, y, r, frac, label, value, col) {
+  ctx.fillStyle = '#141a20';
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+  ctx.strokeStyle = 'rgba(216,184,120,0.8)'; ctx.lineWidth = 2; ctx.stroke();
+  for (let i = 0; i <= 10; i++) {
+    const a = Math.PI * 0.75 + i / 10 * Math.PI * 1.5;
+    ctx.strokeStyle = 'rgba(243,232,210,0.75)'; ctx.lineWidth = i % 5 ? 1 : 2;
+    ctx.beginPath();
+    ctx.moveTo(x + Math.cos(a) * (r - 7), y + Math.sin(a) * (r - 7));
+    ctx.lineTo(x + Math.cos(a) * (r - 2), y + Math.sin(a) * (r - 2));
+    ctx.stroke();
+  }
+  const a = Math.PI * 0.75 + clamp(frac, 0, 1) * Math.PI * 1.5;
+  ctx.strokeStyle = col; ctx.lineWidth = 3.4; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(a) * (r - 11), y + Math.sin(a) * (r - 11)); ctx.stroke();
+  ctx.fillStyle = GOLD; ctx.beginPath(); ctx.arc(x, y, 4, 0, 7); ctx.fill();
+  text(ctx, label, x, y + r - 13, 10, '#cbbd9d', 'center', 700);
+  text(ctx, value, x, y + r + 17, 14, INK, 'center', 700);
+}
+
+export function drawHud(ctx, state) {
+  const p = state.plane, m = state.mission;
+  const agl = Math.max(0, Math.round(p.alt - state.groundBelow));
+  // Top-left mission strip.
+  panel(ctx, 18, 16, 348, 86);
+  text(ctx, `FIREBREAK · ${m.name}`, 34, 42, 17, GOLD, 'left', 800);
+  text(ctx, state.objective, 34, 66, 13.5, INK);
+  const mins = Math.max(0, Math.floor(state.timeLeft / 60));
+  const secs = Math.max(0, Math.floor(state.timeLeft % 60));
+  text(ctx, `TIME ${mins}:${String(secs).padStart(2, '0')}`, 34, 90, 13,
+    state.timeLeft < 60 ? RED : '#cbbd9d', 'left', 700);
+  text(ctx, `BURNING ${state.fire.burningCount()} ha`, 176, 90, 13, RED, 'left', 700);
+  // Compass tape.
+  const comp = compass(p.heading);
+  panel(ctx, W / 2 - 190, 16, 380, 46);
+  for (let d = -60; d <= 60; d += 15) {
+    const deg = ((comp.deg + d) % 360 + 360) % 360;
+    const x = W / 2 + d * 3;
+    const label = deg % 90 === 0 ? 'NESW'[deg / 90] : deg % 45 === 0 ? ['NE', 'SE', 'SW', 'NW'][(deg - 45) / 90] : '';
+    if (label) text(ctx, label, x, 44, 15, INK, 'center', 800);
+    else { ctx.fillStyle = '#8a7f68'; ctx.fillRect(x - 1, 38, 2, 8); }
+  }
+  ctx.fillStyle = GOLD;
+  ctx.beginPath(); ctx.moveTo(W / 2 - 8, 20); ctx.lineTo(W / 2 + 8, 20); ctx.lineTo(W / 2, 32); ctx.closePath(); ctx.fill();
+  text(ctx, `${comp.name} ${comp.deg}°`, W / 2, 58, 11, GOLD, 'center', 700);
+  // Wind readout.
+  const windComp = compass(m.windDir);
+  panel(ctx, W - 238, 16, 220, 62);
+  text(ctx, `WIND ${windComp.name} ${m.wind} m/s`, W - 128, 42, 15, BLUE, 'center', 800);
+  text(ctx, 'fire runs downwind', W - 128, 64, 11.5, '#cbbd9d', 'center');
+  // Gauges bottom-left.
+  panel(ctx, 18, H - 150, 386, 132);
+  gauge(ctx, 84, H - 92, 42, p.speed * 3.6 / 300, 'SPD km/h', String(Math.round(p.speed * 3.6)), INK);
+  gauge(ctx, 190, H - 92, 42, agl / 900, 'ALT m', String(agl), GOLD);
+  gauge(ctx, 296, H - 92, 42, clamp((p.vs + 12) / 24, 0, 1), 'V/S m/s', p.vs.toFixed(1),
+    p.vs < -6 ? RED : GREEN);
+  // Tank, fuel, damage bottom-right.
+  panel(ctx, W - 330, H - 150, 312, 132);
+  bar(ctx, W - 306, H - 122, 264, 20, p.water / p.tankCap, BLUE,
+    `WATER ${Math.round(p.water / p.tankCap * 100)}%`);
+  bar(ctx, W - 306, H - 92, 264, 16, p.fuel / 100, p.fuel < 22 ? RED : GOLD,
+    `FUEL ${Math.round(p.fuel)}%`);
+  const dmg = p.damageTotal();
+  bar(ctx, W - 306, H - 64, 264, 16, dmg / 100, dmg > 45 ? RED : '#c9a86a',
+    `DAMAGE ${dmg}%  E${Math.round(p.damage.engine)} W${Math.round(p.damage.wing)} G${Math.round(p.damage.gear)} T${Math.round(p.damage.tail)}`);
+  text(ctx, p.scooping ? 'SCOOPING — hold her level' :
+    p.water >= 8 ? 'SPACE / CLICK — drop water' : 'Skim the lake low to scoop',
+    W - 174, H - 28, 13, p.scooping ? BLUE : '#cbbd9d', 'center', 700);
+  // Centre warnings, kept clear of the aircraft.
+  let wy = 118;
+  const warn = (s, col) => {
+    ctx.font = '800 19px system-ui, sans-serif';
+    const w = ctx.measureText(s).width + 34;
+    panel(ctx, W / 2 - w / 2, wy - 24, w, 34);
+    text(ctx, s, W / 2, wy, 19, col, 'center', 800);
+    wy += 42;
+  };
+  if (p.stalled) warn('STALL — nose down, add power', RED);
+  if (state.heatBelow > 0.4 && agl < 130) warn('THERMAL — climb out of the smoke', '#ffb27a');
+  if (p.fuel < 18 && !p.onGround) warn('LOW FUEL — land at the strip', RED);
+  if (state.message && state.time < state.messageUntil) warn(state.message, GOLD);
+  drawFireMap(ctx, state, W - 238, 92, 220, 220);
+}
+function bar(ctx, x, y, w, h, frac, col, label) {
+  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, 5); ctx.fill();
+  ctx.fillStyle = col;
+  if (frac > 0.01) { ctx.beginPath(); ctx.roundRect(x, y, w * clamp(frac, 0, 1), h, 5); ctx.fill(); }
+  text(ctx, label, x + w / 2, y + h - 4.5, 11.5, '#10141a', 'center', 800);
+}
+
+export function drawFireMap(ctx, state, x, y, w, h, big = false) {
+  panel(ctx, x, y, w, h, 10);
+  const sx = v => x + 8 + v / WORLD * (w - 16);
+  const sy = v => y + h - 8 - v / WORLD * (h - 16);
+  ctx.fillStyle = '#274434';
+  ctx.fillRect(x + 8, y + 8, w - 16, h - 16);
+  ctx.fillStyle = '#3d7ea6';                                     // lake
+  ctx.beginPath();
+  ctx.ellipse(sx(LAKE.x), sy(LAKE.y), LAKE.rx / WORLD * (w - 16), LAKE.ry / WORLD * (h - 16), 0, 0, 7);
+  ctx.fill();
+  const cw = (w - 16) / GRID, ch = (h - 16) / GRID;
+  for (let gy = 0; gy < GRID; gy++) for (let gx = 0; gx < GRID; gx++) {
+    const c = state.fire.cells[gy * GRID + gx];
+    if (c === 0 || c === 4) continue;
+    ctx.fillStyle = c === 1 ? '#f06423' : c === 2 ? '#191512' : '#2e6b7a';
+    ctx.fillRect(x + 8 + gx * cw, y + h - 8 - (gy + 1) * ch, Math.max(1.4, cw), Math.max(1.4, ch));
+  }
+  for (const a of ASSETS) {
+    ctx.fillStyle = '#ffe9bd';
+    ctx.beginPath(); ctx.arc(sx(a.x), sy(a.y), big ? 5 : 3.4, 0, 7); ctx.fill();
+    if (big) text(ctx, a.name, sx(a.x) + 9, sy(a.y) + 4, 13, INK);
+  }
+  ctx.save();                                                    // runway
+  ctx.translate(sx(RUNWAY.x), sy(RUNWAY.y)); ctx.rotate(-RUNWAY.heading);
+  ctx.fillStyle = '#d8d2c2'; ctx.fillRect(-2, -16, 4, 32);
+  ctx.restore();
+  const p = state.plane;                                         // aircraft
+  if (p) { ctx.save();
+  ctx.translate(sx(p.x), sy(p.y)); ctx.rotate(p.heading);
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.moveTo(0, -8); ctx.lineTo(5.5, 6); ctx.lineTo(0, 3); ctx.lineTo(-5.5, 6);
+  ctx.closePath(); ctx.fill();
+  ctx.restore(); }
+  // Wind arrow.
+  const wx = x + w - 30, wy = y + 30;
+  ctx.strokeStyle = BLUE; ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(wx - Math.sin(state.mission.windDir) * 13, wy + Math.cos(state.mission.windDir) * 13);
+  ctx.lineTo(wx + Math.sin(state.mission.windDir) * 13, wy - Math.cos(state.mission.windDir) * 13);
+  ctx.stroke();
+  text(ctx, 'WIND', wx, wy + 30, 9.5, BLUE, 'center', 800);
+  if (!big) text(ctx, 'FIRE MAP', x + 16, y + 24, 11, GOLD, 'left', 800);
+}
+
+export function drawMenu(ctx, state) {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#2c3e5a'); g.addColorStop(0.55, '#7a5a52'); g.addColorStop(1, '#1d2a24');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // Ridge silhouettes and a fire glow on the horizon.
+  for (const [base, col, amp] of [[470, '#3a4a44', 120], [540, '#27362e', 90], [620, '#18241e', 60]]) {
+    ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(0, H);
+    for (let x = 0; x <= W; x += 64) ctx.lineTo(x, base - Math.abs(Math.sin(x * 0.011 + base)) * amp);
+    ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
+  }
+  const glow = ctx.createRadialGradient(920, 520, 10, 920, 520, 340);
+  glow.addColorStop(0, 'rgba(255,140,60,0.85)'); glow.addColorStop(1, 'rgba(255,120,50,0)');
+  ctx.fillStyle = glow; ctx.fillRect(560, 180, 720, 540);
+  text(ctx, 'FIREBREAK', W / 2, 138, 92, '#ffe9bd', 'center', 900);
+  text(ctx, 'THE SKY IS OUR LAST LINE OF DEFENCE', W / 2, 178, 21, GOLD, 'center', 700);
+  text(ctx, 'Scoop the lake. Read the wind. Drown the front before it takes the valley.',
+    W / 2, 214, 16.5, INK, 'center');
+  state.menuRects = [];
+  state.missions.forEach((m, i) => {
+    const x = 120 + (i % 3) * 360, y = 258 + Math.floor(i / 3) * 150;
+    const locked = i > state.career.unlocked;
+    panel(ctx, x, y, 320, 128);
+    text(ctx, `${i + 1}. ${m.name}`, x + 20, y + 38, 21, locked ? '#8a8272' : GOLD, 'left', 800);
+    text(ctx, locked ? 'Locked — finish the previous sortie' : m.sub, x + 20, y + 66, 13, INK);
+    const best = state.career.best[i];
+    text(ctx, best ? `Best ${best.score} · ${best.rank}` : `Wind ${m.wind} m/s · ${Math.round(m.time / 60)} min`,
+      x + 20, y + 98, 13, '#cbbd9d');
+    if (!locked) state.menuRects.push({ x, y, w: 320, h: 128, i });
+  });
+  text(ctx, `Credits ${state.career.credits} · Upgrades: tank ${state.career.upgrades.tank} · engine ${state.career.upgrades.engine} · armour ${state.career.upgrades.armour}  (keys 1/2/3 buy, R repair)`,
+    W / 2, 604, 14.5, INK, 'center');
+  text(ctx, 'W/S throttle · arrows or mouse steer · SPACE drop · C camera · P pause · M mute',
+    W / 2, 638, 14.5, '#cbbd9d', 'center');
+  text(ctx, 'Click a mission to brief it', W / 2, 676, 15, GOLD, 'center', 700);
+}
+
+export function drawBrief(ctx, state) {
+  ctx.fillStyle = '#1a222b'; ctx.fillRect(0, 0, W, H);
+  const m = state.mission;
+  text(ctx, m.name.toUpperCase(), 70, 84, 44, '#ffe9bd', 'left', 900);
+  text(ctx, m.brief, 70, 122, 18, INK);
+  text(ctx, `Wind ${compass(m.windDir).name} ${m.wind} m/s · ${Math.round(m.time / 60)} minutes · fuel ${m.fuel}%`,
+    70, 156, 15.5, BLUE);
+  drawFireMap(ctx, state, 70, 190, 470, 470, true);
+  text(ctx, 'CHOOSE YOUR DEFENCE PRIORITY', 610, 226, 19, GOLD, 'left', 800);
+  text(ctx, 'The priority asset counts double in your grade.', 610, 254, 14.5, '#cbbd9d');
+  state.briefRects = [];
+  ASSETS.forEach((a, i) => {
+    const y = 274 + i * 84;
+    const chosen = state.priority === a.id;
+    panel(ctx, 610, y, 560, 70);
+    if (chosen) { ctx.strokeStyle = GOLD; ctx.lineWidth = 3; ctx.beginPath(); ctx.roundRect(610, y, 560, 70, 10); ctx.stroke(); }
+    text(ctx, a.name, 636, y + 34, 20, chosen ? GOLD : INK, 'left', 800);
+    text(ctx, a.kind === 'village' ? 'Homes and the clinic' : a.kind === 'depot' ? 'The valley fuel supply' :
+      a.kind === 'mill' ? 'Jobs and the schoolhouse' : 'A century of pine',
+      636, y + 60, 13.5, '#cbbd9d');
+    text(ctx, `value ${a.value}`, 1144, y + 44, 15, BLUE, 'right', 700);
+    state.briefRects.push({ x: 610, y, w: 560, h: 70, id: a.id });
+  });
+  panel(ctx, 610, 660 - 44, 560, 44);
+  text(ctx, 'ENTER / CLICK HERE — take off', 890, 660 - 15, 17, GREEN, 'center', 800);
+  state.briefRects.push({ x: 610, y: 616, w: 560, h: 44, id: '__fly' });
+  text(ctx, 'ESC back', 70, 692, 13, '#8a8272');
+}
+
+export function drawDebrief(ctx, state) {
+  const r = state.result;
+  ctx.fillStyle = '#161d25'; ctx.fillRect(0, 0, W, H);
+  text(ctx, r.title, 70, 88, 46, r.success ? '#ffe9bd' : RED, 'left', 900);
+  text(ctx, r.subtitle, 70, 128, 17.5, INK);
+  panel(ctx, 70, 160, 520, 300);
+  const rows = [
+    ['Mission score', `${r.score} / 100`],
+    ['Rank', r.rank],
+    ['Burned', `${r.burnedHa} ha`],
+    ['Still green / soaked', `${r.protectedHa} ha`],
+    ['Water dropped', `${r.drops} loads · ${Math.round(r.waterUsed)} units`],
+    ['Cells extinguished', String(r.extinguished)],
+    ['Landing', r.landing ? `${r.landing.score}/100 · sink ${r.landing.sink.toFixed(1)} m/s · ${r.landing.centre} m off centre` : '—'],
+    ['Aircraft damage', `${r.damage}%`],
+    ['Credits earned', `+${r.credits}`],
+  ];
+  rows.forEach(([k, v], i) => {
+    text(ctx, k, 96, 202 + i * 29, 15, '#cbbd9d');
+    text(ctx, v, 564, 202 + i * 29, 15, INK, 'right', 700);
+  });
+  text(ctx, 'ASSETS', 640, 186, 16, GOLD, 'left', 800);
+  r.assets.forEach((a, i) => {
+    const y = 222 + i * 62;
+    text(ctx, a.name + (a.priority ? '  ★ priority' : ''), 640, y, 16, INK, 'left', 700);
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.beginPath(); ctx.roundRect(640, y + 10, 500, 16, 5); ctx.fill();
+    ctx.fillStyle = a.savedPct > 80 ? GREEN : a.savedPct > 50 ? GOLD : RED;
+    ctx.beginPath(); ctx.roundRect(640, y + 10, 500 * a.savedPct / 100, 16, 5); ctx.fill();
+    text(ctx, `${a.savedPct}% saved`, 1140, y, 14, INK, 'right', 700);
+  });
+  // Flight recorder: altitude and water over time.
+  panel(ctx, 70, 486, 1070, 150);
+  text(ctx, 'FLIGHT RECORDER — altitude (gold) · tank (blue)', 96, 516, 13.5, GOLD, 'left', 700);
+  const trace = state.trace;
+  if (trace.length > 2) {
+    const plot = (get, max, col) => {
+      ctx.strokeStyle = col; ctx.lineWidth = 2.2; ctx.beginPath();
+      trace.forEach((t, i) => {
+        const x = 96 + i / (trace.length - 1) * 1018;
+        const y = 616 - clamp(get(t) / max, 0, 1) * 78;
+        i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+      });
+      ctx.stroke();
+    };
+    plot(t => t.alt, 1100, GOLD);
+    plot(t => t.water, 140, BLUE);
+    text(ctx, `max alt ${Math.round(Math.max(...trace.map(t => t.alt)))} m`, 1114, 516, 12.5, '#cbbd9d', 'right');
+  }
+  text(ctx, r.advice, 70, 676, 15.5, BLUE);
+  text(ctx, 'ENTER — back to missions', W - 70, 676, 15, GOLD, 'right', 700);
+}
