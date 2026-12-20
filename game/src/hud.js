@@ -52,11 +52,16 @@ export function drawHud(ctx, state) {
   // Compass tape.
   const comp = compass(p.heading);
   panel(ctx, W / 2 - 190, 16, 380, 46);
-  for (let d = -60; d <= 60; d += 15) {
-    const deg = ((comp.deg + d) % 360 + 360) % 360;
-    const x = W / 2 + d * 3;
-    const label = deg % 90 === 0 ? 'NESW'[deg / 90] : deg % 45 === 0 ? ['NE', 'SE', 'SW', 'NW'][(deg - 45) / 90] : '';
-    if (label) text(ctx, label, x, 44, 15, INK, 'center', 800);
+  // Fixed 15-degree scale scrolling under the lubber line: cardinal and
+  // intercardinal labels are always on the tape, never rounded away.
+  const headDeg = ((p.heading * 180 / Math.PI) % 360 + 360) % 360;
+  for (let deg = Math.floor((headDeg - 62) / 15) * 15; deg <= headDeg + 62; deg += 15) {
+    const norm = ((deg % 360) + 360) % 360;
+    const x = W / 2 + (deg - headDeg) * 3;
+    if (x < W / 2 - 182 || x > W / 2 + 182) continue;
+    const label = norm % 90 === 0 ? 'NESW'[norm / 90]
+      : norm % 45 === 0 ? ['NE', 'SE', 'SW', 'NW'][(norm - 45) / 90] : '';
+    if (label) text(ctx, label, x, 44, 15, norm % 90 === 0 ? GOLD : INK, 'center', 800);
     else { ctx.fillStyle = '#8a7f68'; ctx.fillRect(x - 1, 38, 2, 8); }
   }
   ctx.fillStyle = GOLD;
@@ -233,7 +238,7 @@ export function drawMenu(ctx, state) {
   });
   text(ctx, `Credits ${state.career.credits} · Upgrades: tank ${state.career.upgrades.tank} · engine ${state.career.upgrades.engine} · armour ${state.career.upgrades.armour}  (keys 1/2/3 buy, R repair)`,
     W / 2, 604, 14.5, INK, 'center');
-  text(ctx, 'W/S throttle · arrows or mouse steer · SPACE drop · C camera · P pause · M mute',
+  text(ctx, 'W/S throttle · arrows or mouse steer · SPACE / CLICK drop · C camera · P pause · M mute',
     W / 2, 638, 14.5, '#cbbd9d', 'center');
   text(ctx, 'Click a mission to brief it', W / 2, 676, 15, GOLD, 'center', 700);
 }

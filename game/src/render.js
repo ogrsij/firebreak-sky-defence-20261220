@@ -1,7 +1,7 @@
 // FIREBREAK renderer: a software-3D valley at dusk — faceted terrain, pine
 // forest, the lake, burning front with flame and smoke, villages, the strip,
 // and the red-and-white water bomber in chase or cockpit view.
-import { terrainHeight, groundKind, hash2, LAKE, RUNWAY, ASSETS, CELL, GRID } from './world.js';
+import { terrainHeight, groundKind, hash2, lakeFactor, LAKE, RUNWAY, ASSETS, CELL, GRID } from './world.js';
 import { clamp } from './flight.js';
 
 export const W = 1280, H = 720;
@@ -12,7 +12,7 @@ function mix(a, b, t) {
 function css(c, a = 1) { return `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`; }
 
 export class Renderer {
-  constructor(ctx) { this.ctx = ctx; this.time = 0; }
+  constructor(ctx) { this.ctx = ctx; this.time = 0; this.dropBlend = 0; this.pendingLabels = []; }
   // Camera sits behind/above the aircraft (chase) or at the pilot's eyes.
   project(cam, x, y, z) {
     const dx = x - cam.x, dy = y - cam.y, dz = z - cam.alt;
@@ -30,7 +30,7 @@ export class Renderer {
     this.time = state.time;
     const p = state.plane, mission = state.mission;
     const cockpit = state.view === 'cockpit';
-    const back = cockpit ? 0 : 95, up = cockpit ? 4 : 34;
+    const back = cockpit ? 0 : 118, up = cockpit ? 4 : 62;
     const cam = {
       x: p.x - Math.sin(p.heading) * back,
       y: p.y - Math.cos(p.heading) * back,
@@ -38,12 +38,18 @@ export class Renderer {
       heading: p.heading,
       pitch: p.pitch * 0.55,
     };
+    // While water is falling, tilt the chase camera down so the sheet
+    // stays in frame below the aircraft instead of leaving the bottom.
+    this.dropBlend += ((state.parcels.length && !cockpit ? 1 : 0) - this.dropBlend) * 0.16;
+    cam.pitch -= this.dropBlend * 0.3;
     this.sky(cam, mission);
     this.distantRidges(cam, mission);
     this.terrain(cam, state);
+    this.pendingLabels = [];
     this.assets(cam, state);
     this.fire(cam, state);
     this.waterParcels(cam, state);
+    this.drawLabels();
     if (!cockpit) this.aircraft(cam, state);
     else this.cockpitFrame(state);
     if (state.aim && !p.onGround) this.aimMarker(cam, state);
@@ -77,7 +83,7 @@ export class Renderer {
     // Smoke haze band and drifting cloud puffs.
     ctx.fillStyle = `rgba(70,58,64,${0.07 + dusk * 0.1})`;
     ctx.fillRect(0, horizon - 120, W, 120);
-    for (let i = 0; i < 26; i++) {
+    for (let i = 0; i < 16; i++) {
       const a = hash2(i, 31) * Math.PI * 2;
       let rel2 = a - cam.heading;
       while (rel2 > Math.PI) rel2 -= Math.PI * 2;
@@ -86,7 +92,7 @@ export class Renderer {
       const sx = W / 2 + Math.tan(rel2) * 620;
       const sy = 40 + hash2(i, 47) * (horizon - 150);
       const s = 46 + hash2(i, 59) * 110;
-      for (let k = 0; k < 7; k++) {
+      for (let k = 0; k < 5; k++) {
         const px = sx + (hash2(i * 9 + k, 71) - 0.5) * s * 1.7;
         const py = sy + (hash2(i, k * 13 + 5) - 0.5) * s * 0.34;
         const pr = s * (0.24 + hash2(k, i + 3) * 0.3);
@@ -129,7 +135,7 @@ export class Renderer {
   }
   terrain(cam, state) {
     const { ctx } = this;
-    const step = 118, range = 2550;
+    const step = 128, range = 2450;
     const cells = [];
     const gx0 = Math.floor((cam.x - range) / step), gx1 = Math.floor((cam.x + range) / step);
     const gy0 = Math.floor((cam.y - range) / step), gy1 = Math.floor((cam.y + range) / step);
@@ -151,7 +157,7 @@ export class Renderer {
       const fireCell = state.fire.idx(c.cx, c.cy);
       const fs = fireCell >= 0 ? state.fire.cells[fireCell] : 0;
       let col;
-      if (kind === 'water') col = mix([38, 110, 160], [74, 82, 124], dusk * 0.6);
+      if (kind === 'water') { const depth = clamp(1 - lakeFactor(c.cx, c.cy), 0, 1); col = mix(mix([86, 156, 178], [24, 84, 128], depth), [74, 82, 124], dusk * 0.45); }
       else if (kind === 'runway') col = [88, 84, 80];
       else if (fs === 2) col = [38, 34, 32];                       // burned black
       else if (fs === 3) col = [52, 84, 62];                       // soaked dark green
@@ -169,6 +175,7 @@ export class Renderer {
       ctx.moveTo(c.pts[0].sx, c.pts[0].sy);
       for (let i = 1; i < 4; i++) ctx.lineTo(c.pts[i].sx, c.pts[i].sy);
       ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = css(col); ctx.lineWidth = 1.6; ctx.stroke();  // hide facet seams
       if (kind === 'water' && c.dist < 2200) {                     // ripples + sun glitter
         for (let r = 0; r < 3; r++) {
           const ph = hash2(c.gx * 3 + r, c.gy * 5) * 6.28 + this.time * (0.7 + r * 0.23);
@@ -183,8 +190,9 @@ export class Renderer {
       }
       // Varied pines on near forest; charred trunks where burned, dark wet
       // canopy where soaked. Three silhouettes, trunks and layered crowns.
-      if ((kind === 'forest' || fs === 2) && c.dist < 2000) {
-        const n = c.dist < 850 ? 6 : c.dist < 1400 ? 4 : 2;
+      if ((kind === 'forest' || fs === 2) && c.dist < 1650) {
+        const cluster = hash2(Math.floor(c.gx / 3), Math.floor(c.gy / 3));
+        const n = Math.round((c.dist < 850 ? 4 : c.dist < 1300 ? 2 : 1) * (0.35 + cluster * 1.15));
         for (let t = 0; t < n; t++) {
           const tx = c.cx + (hash2(c.gx * 7 + t, c.gy) - 0.5) * step;
           const ty = c.cy + (hash2(c.gx, c.gy * 7 + t) - 0.5) * step;
@@ -192,7 +200,7 @@ export class Renderer {
           const base = this.project(cam, tx, ty, terrainHeight(tx, ty));
           if (!base) continue;
           const variety = hash2(t * 31 + c.gx, c.gy * 17);
-          const th = (22 + variety * 17) * base.f;
+          const th = Math.min(56, (17 + variety * 26) * base.f);
           if (th < 3) continue;
           if (fs === 2) {                                          // charred snag
             ctx.strokeStyle = css(mix([26, 22, 20], [140, 116, 106], fog));
@@ -285,17 +293,48 @@ export class Renderer {
         }
       }
       const label = this.project(cam, a.x, a.y, terrainHeight(a.x, a.y) + 130);
-      if (label && dist < 3000 && label.sx > 96 && label.sx < W - 96) {
+      if (label && dist < 3000 && label.sx > 40 && label.sx < W - 40) {
         ctx.font = '600 13px system-ui, sans-serif';
         ctx.textAlign = 'center';
         const text = `${a.name}  ${st.savedPct}%`;
         const w = ctx.measureText(text).width + 16;
-        ctx.fillStyle = 'rgba(16,20,26,0.62)';
-        const lx = Math.max(w / 2 + 6, Math.min(W - w / 2 - 6, label.sx));
-        ctx.fillRect(lx - w / 2, label.sy - 12, w, 20);
-        ctx.fillStyle = st.burning > 0 ? '#ffb27a' : '#ffe9bd';
-        ctx.fillText(text, lx, label.sy + 2);
+        // Keep clear of the aircraft silhouette and every HUD panel:
+        // try offsets around the anchor, take the first collision-free one.
+        const blocked = [
+          ...(state.view === 'cockpit'
+            ? [[0, 0, 96, H], [W - 110, 0, 110, H], [80, H - 180, W - 160, 180]]
+            : [[400, 165, 480, 400]]), // aircraft wingspan / cockpit pillars+panel
+          [10, 8, 370, 104], [442, 8, 396, 62], [1034, 8, 238, 316],
+          [10, H - 158, 402, 150], [942, H - 158, 330, 150],
+        ];
+        const hits = (x, y) => blocked.some(([bx, by, bw, bh]) =>
+          x + w / 2 > bx && x - w / 2 < bx + bw && y + 10 > by && y - 14 < by + bh);
+        let placed = null;
+        for (const [ox, oy] of [[0, 0], [0, -44], [0, 40], [-150, -20], [150, -20],
+                                [0, -88], [-210, 24], [210, 24], [0, 84]]) {
+          const lx = Math.max(w / 2 + 14, Math.min(W - w / 2 - 14, label.sx + ox));
+          const ly = Math.max(24, Math.min(H - 24, label.sy + oy));
+          if (!hits(lx, ly)) { placed = [lx, ly]; break; }
+        }
+        if (placed) this.pendingLabels.push({
+          lx: placed[0], ly: placed[1], ax: label.sx, ay: label.sy,
+          w, text, burning: st.burning > 0,
+        });
       }
+    }
+  }
+  drawLabels() {
+    const { ctx } = this;
+    ctx.font = '600 13px system-ui, sans-serif'; ctx.textAlign = 'center';
+    for (const L of this.pendingLabels) {
+      if (Math.abs(L.lx - L.ax) > 26 || Math.abs(L.ly - L.ay) > 26) {
+        ctx.strokeStyle = 'rgba(255,233,189,0.55)'; ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.moveTo(L.ax, L.ay); ctx.lineTo(L.lx, L.ly + 4); ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(16,20,26,0.7)';
+      ctx.fillRect(L.lx - L.w / 2, L.ly - 12, L.w, 20);
+      ctx.fillStyle = L.burning ? '#ffb27a' : '#ffe9bd';
+      ctx.fillText(L.text, L.lx, L.ly + 2);
     }
   }
   fire(cam, state) {
@@ -311,56 +350,85 @@ export class Renderer {
       items.push({ x, y, dist, heat: fire.heat[i], gx, gy });
     }
     items.sort((a, b) => b.dist - a.dist);
+    const density = clamp(items.length / 90, 0.45, 1.5);   // bigger fire, denser smoke
     for (const it of items) {
       const base = this.project(cam, it.x, it.y, terrainHeight(it.x, it.y));
       if (!base) continue;
       const seed = hash2(it.gx * 13, it.gy * 29);
-      const s = Math.max(2, 34 * base.f * (0.62 + it.heat * 0.42) * (0.82 + seed * 0.4));
-      const lean = Math.sin(fire.windDir - cam.heading) * s * (1.2 + fire.wind * 0.16);
-      // Smoke: irregular shaded puffs rising and drifting downwind.
-      const puffs = it.dist < 1500 ? 5 : 3;
-      for (let k = 0; k < puffs; k++) {
-        const t = k / puffs;
-        const wob = Math.sin(this.time * 0.55 + seed * 9 + k * 1.7) * s * 0.22;
-        const px = base.sx + lean * t * 1.7 + wob + (hash2(it.gx + k, it.gy) - 0.5) * s * 0.7;
-        const py = base.sy - s * (1.15 + t * 3.1);
-        const pr = s * (0.5 + t * 1.05) * (0.8 + hash2(k, it.gx) * 0.45);
-        const g = ctx.createRadialGradient(px, py - pr * 0.4, 1, px, py, pr);
-        const warm = k === 0;
-        g.addColorStop(0, warm ? `rgba(150,104,86,${0.42 - t * 0.16})` : `rgba(104,96,102,${0.4 - t * 0.18})`);
-        g.addColorStop(0.62, `rgba(62,56,62,${0.34 - t * 0.15})`);
-        g.addColorStop(1, 'rgba(52,48,54,0)');
-        ctx.fillStyle = g;
-        ctx.beginPath(); ctx.ellipse(px, py, pr * 1.18, pr * 0.78, 0, 0, 7); ctx.fill();
-      }
-      // Ground glow + charred base.
-      ctx.fillStyle = 'rgba(255,110,36,0.32)';
-      ctx.beginPath(); ctx.ellipse(base.sx, base.sy, s * 0.95, s * 0.22, 0, 0, 7); ctx.fill();
-      // Several irregular tongues per cell, layered red/orange/yellow.
-      const tongues = it.dist < 1700 ? 4 : 2;
-      for (let tI = 0; tI < tongues; tI++) {
-        const off = (hash2(it.gx * 7 + tI, it.gy * 11) - 0.5) * s * 1.05;
-        const hgt = s * (1.05 + hash2(tI, it.gy * 3) * 0.95) * (0.85 + Math.sin(this.time * (7 + tI) + seed * 20 + tI * 2.4) * 0.2);
-        const wid = s * (0.3 + hash2(it.gx, tI * 7) * 0.2);
-        const tipX = base.sx + off + lean * 0.16 + Math.sin(this.time * 5 + tI * 3 + seed * 8) * s * 0.09;
-        const layers = [['rgba(196,48,18,0.9)', 1], ['rgba(240,108,26,0.94)', 0.7], ['rgba(255,190,72,0.96)', 0.42], ['rgba(255,236,170,0.95)', 0.2]];
-        for (const [col, k] of layers) {
-          ctx.fillStyle = col;
+      const s = Math.max(2, 22 * base.f * (0.6 + it.heat * 0.45) * (0.8 + seed * 0.45));
+      const lean = Math.sin(fire.windDir - cam.heading) * s * (1.1 + fire.wind * 0.15);
+      // Smoke: overlapping irregular masses, each a cluster of offset lobes
+      // with its own tone, rising and shearing downwind.
+      const masses = it.dist < 1600 ? 3 : 2;
+      for (let k = 0; k < masses; k++) {
+        const t = k / masses;
+        const rise = (this.time * 0.14 + seed + k * 0.27) % 1;
+        const px = base.sx + lean * (t + rise * 0.8) * 1.9 +
+          Math.sin(this.time * 0.5 + seed * 9 + k * 2.1) * s * 0.3;
+        const py = base.sy - s * (1.2 + t * 2.6 + rise * 1.1);
+        const pr = s * (0.85 + t * 1.7) * density * (0.85 + hash2(k, it.gx) * 0.4);
+        const lobes = 3;
+        for (let L = 0; L < lobes; L++) {
+          const la = hash2(it.gx * 3 + L, it.gy + k * 7) * 6.28;
+          const lx = px + Math.cos(la) * pr * 0.42, ly = py + Math.sin(la) * pr * 0.26;
+          const lr = pr * (0.42 + hash2(L, it.gy * 3 + k) * 0.34);
+          const tone = 52 + hash2(L * 7, k + it.gx) * 66 + (k === 0 ? 26 : 0);
+          const g = ctx.createRadialGradient(lx, ly - lr * 0.45, 1, lx, ly, lr);
+          g.addColorStop(0, `rgba(${tone + 30},${tone + 14},${tone + 10},${Math.min(0.78,(0.66 - t * 0.22) * density)})`);
+          g.addColorStop(0.6, `rgba(${tone},${tone - 4},${tone},${(0.42 - t * 0.17) * density})`);
+          g.addColorStop(1, `rgba(${tone - 12},${tone - 14},${tone - 10},0)`);
+          ctx.fillStyle = g;
           ctx.beginPath();
-          ctx.moveTo(base.sx + off - wid * k, base.sy);
-          ctx.quadraticCurveTo(base.sx + off - wid * 0.72 * k, base.sy - hgt * 0.55 * k, tipX, base.sy - hgt * k - (1 - k) * s * 0.1);
-          ctx.quadraticCurveTo(base.sx + off + wid * 0.78 * k, base.sy - hgt * 0.5 * k, base.sx + off + wid * k, base.sy);
+          // Irregular outline, not an ellipse: radius wobbles by angle.
+          for (let aI = 0; aI <= 9; aI++) {
+            const a = aI / 9 * Math.PI * 2;
+            const rr = lr * (0.82 + hash2(Math.floor(a * 3) + L * 11, it.gy + k) * 0.36);
+            const vx = lx + Math.cos(a) * rr * 1.22, vy = ly + Math.sin(a) * rr * 0.74;
+            aI ? ctx.lineTo(vx, vy) : ctx.moveTo(vx, vy);
+          }
           ctx.closePath(); ctx.fill();
         }
       }
-      // Embers carried downwind (near cells only, capped).
-      if (it.dist < 1400) {
-        ctx.fillStyle = 'rgba(255,176,84,0.9)';
-        for (let e = 0; e < 3; e++) {
-          const ph = (this.time * (0.5 + e * 0.17) + seed + e * 0.37) % 1;
+      // Ground glow.
+      const glow = ctx.createRadialGradient(base.sx, base.sy, 1, base.sx, base.sy, s * 1.15);
+      glow.addColorStop(0, 'rgba(255,150,50,0.5)');
+      glow.addColorStop(1, 'rgba(255,90,30,0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath(); ctx.ellipse(base.sx, base.sy, s * 1.15, s * 0.3, 0, 0, 7); ctx.fill();
+      // Flame body: many small curved tongues merged into one irregular
+      // silhouette per layer, dark red shell to white-hot core.
+      const layers = [
+        ['rgba(178,40,14,0.88)', 1.0], ['rgba(232,92,20,0.92)', 0.74],
+        ['rgba(255,164,52,0.95)', 0.5], ['rgba(255,224,150,0.96)', 0.27],
+      ];
+      for (const [col, k] of layers) {
+        ctx.fillStyle = col;
+        const tongues = it.dist < 1800 ? 9 : 4;
+        for (let tI = 0; tI < tongues; tI++) {
+          const hs = hash2(it.gx * 7 + tI * 3, it.gy * 11 + tI);
+          const off = (hs - 0.5) * s * 1.25 * k;
+          const flick = 0.82 + Math.sin(this.time * (6.5 + hs * 5) + seed * 24 + tI * 2.7) * 0.24;
+          const hgt = s * (0.42 + hs * 0.58) * k * flick * (0.8 + it.heat * 0.3);
+          const wid = s * (0.3 + hs * 0.22) * (0.55 + k * 0.6);
+          const sway = Math.sin(this.time * 4.6 + tI * 3.1 + seed * 10) * s * 0.11 + lean * 0.14 * k;
+          const bx = base.sx + off, by = base.sy + s * 0.04;
           ctx.beginPath();
-          ctx.arc(base.sx + lean * ph * 1.5 + Math.sin(ph * 9 + e) * s * 0.2,
-            base.sy - s * (0.7 + ph * 2.1), Math.max(0.8, s * 0.035 * (1 - ph)), 0, 7);
+          ctx.moveTo(bx - wid, by);
+          ctx.bezierCurveTo(bx - wid * 1.15, by - hgt * 0.34,
+            bx - wid * 0.28 + sway * 0.4, by - hgt * 0.62, bx + sway, by - hgt);
+          ctx.bezierCurveTo(bx + wid * 0.5 + sway * 0.5, by - hgt * 0.58,
+            bx + wid * 1.1, by - hgt * 0.3, bx + wid, by);
+          ctx.quadraticCurveTo(bx, by + s * 0.09, bx - wid, by);
+          ctx.closePath(); ctx.fill();
+        }
+      }
+      if (it.dist < 1400) {                                  // embers
+        ctx.fillStyle = 'rgba(255,186,92,0.92)';
+        for (let e = 0; e < 4; e++) {
+          const ph = (this.time * (0.45 + e * 0.16) + seed + e * 0.29) % 1;
+          ctx.beginPath();
+          ctx.arc(base.sx + lean * ph * 1.7 + Math.sin(ph * 11 + e * 2) * s * 0.24,
+            base.sy - s * (0.6 + ph * 2.4), Math.max(0.8, s * 0.04 * (1 - ph)), 0, 7);
           ctx.fill();
         }
       }
@@ -368,73 +436,98 @@ export class Renderer {
   }
   waterParcels(cam, state) {
     const { ctx } = this;
-    // Scoop wake: V-wake and spray behind the hull while scooping.
     const p = state.plane;
-    if (p.scooping) {
-      for (let i = 1; i <= 7; i++) {
-        const bx = p.x - Math.sin(p.heading) * i * 46;
-        const by = p.y - Math.cos(p.heading) * i * 46;
+    if (p.scooping) {                                        // V-wake + foam
+      for (let i = 1; i <= 8; i++) {
+        const bx = p.x - Math.sin(p.heading) * i * 48;
+        const by = p.y - Math.cos(p.heading) * i * 48;
         const q = this.project(cam, bx, by, terrainHeight(bx, by) + 3);
         if (!q) continue;
-        const wdt = i * 26 * q.f;
-        ctx.strokeStyle = `rgba(225,246,255,${0.62 - i * 0.075})`;
-        ctx.lineWidth = Math.max(1.2, 4.5 * q.f);
+        const wdt = i * 30 * q.f;
+        ctx.strokeStyle = `rgba(232,250,255,${0.66 - i * 0.07})`;
+        ctx.lineWidth = Math.max(1.2, 5 * q.f);
         ctx.beginPath();
-        ctx.moveTo(q.sx - wdt, q.sy + i * 2.2 * q.f);
-        ctx.quadraticCurveTo(q.sx, q.sy - 4 * q.f, q.sx + wdt, q.sy + i * 2.2 * q.f);
+        ctx.moveTo(q.sx - wdt, q.sy + i * 2.4 * q.f);
+        ctx.quadraticCurveTo(q.sx, q.sy - 5 * q.f, q.sx + wdt, q.sy + i * 2.4 * q.f);
         ctx.stroke();
+        ctx.fillStyle = `rgba(240,252,255,${0.5 - i * 0.05})`;
+        for (let dI = 0; dI < 5; dI++) {
+          const fx = q.sx + (hash2(i * 7 + dI, Math.floor(this.time * 8)) - 0.5) * wdt * 1.7;
+          ctx.beginPath(); ctx.arc(fx, q.sy + (hash2(dI, i) - 0.5) * 8 * q.f,
+            Math.max(1, 3.4 * q.f), 0, 7); ctx.fill();
+        }
       }
     }
     for (const w of state.parcels) {
-      const q = this.project(cam, w.x, w.y, w.alt);
-      if (!q) continue;
-      const s = Math.min(44, Math.max(3, 52 * q.f));
-      // Translucent falling curtain stretched along its velocity, plus droplets.
-      const tail = this.project(cam, w.x - w.vx * 0.55, w.y - w.vy * 0.55, w.alt - w.vz * 0.55);
-      if (tail) {
-        const g = ctx.createLinearGradient(tail.sx, tail.sy, q.sx, q.sy);
-        g.addColorStop(0, 'rgba(170,220,250,0.12)');
-        g.addColorStop(1, 'rgba(150,210,248,0.62)');
-        ctx.strokeStyle = g; ctx.lineCap = 'round';
-        ctx.lineWidth = Math.min(36, Math.max(3, s * 0.85));
-        ctx.beginPath(); ctx.moveTo(tail.sx, tail.sy); ctx.lineTo(q.sx, q.sy); ctx.stroke();
-        ctx.strokeStyle = 'rgba(235,250,255,0.5)';
-        ctx.lineWidth = Math.max(1.4, s * 0.3);
-        ctx.beginPath(); ctx.moveTo(tail.sx, tail.sy); ctx.lineTo(q.sx, q.sy); ctx.stroke();
+      // A widening translucent sheet along the actual fall trajectory:
+      // narrow at the doors, billowing as it drops, white foam at the edges.
+      const pts = (w.trail && w.trail.length > 2 ? w.trail : [w])
+        .map(t => this.project(cam, t.x, t.y, t.alt)).filter(Boolean);
+      if (!pts.length) continue;
+      const head = pts[pts.length - 1];
+      // Curtain from the bomb doors to the falling head: narrow at the
+      // hull, billowing wider as it drops, streaked and foam-edged.
+      const top = { sx: W / 2, sy: H * 0.56 - this.dropBlend * 122 + 44 };
+      const botW = Math.min(150, Math.max(26, 105 * head.f * (0.55 + w.amount / 120)));
+      const topW = botW * 0.22;
+      for (const [scale, col] of [[1, 'rgba(126,196,238,0.3)'],
+                                  [0.66, 'rgba(178,226,250,0.4)'],
+                                  [0.36, 'rgba(236,252,255,0.52)']]) {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.moveTo(top.sx - topW * scale, top.sy);
+        ctx.quadraticCurveTo(head.sx - botW * scale * 1.12, (top.sy + head.sy) / 2,
+          head.sx - botW * scale, head.sy);
+        ctx.quadraticCurveTo(head.sx, head.sy + botW * 0.22, head.sx + botW * scale, head.sy);
+        ctx.quadraticCurveTo(head.sx + botW * scale * 1.12, (top.sy + head.sy) / 2,
+          top.sx + topW * scale, top.sy);
+        ctx.closePath(); ctx.fill();
       }
-      ctx.fillStyle = 'rgba(205,238,255,0.85)';
-      for (let i = 0; i < 12; i++) {
-        const ox = (hash2(i, w.seed) - 0.5) * s * 1.9;
-        const oy = (hash2(w.seed, i) - 0.5) * s * 1.1;
-        ctx.beginPath(); ctx.arc(q.sx + ox, q.sy + oy, Math.max(0.9, s * (0.05 + hash2(i * 3, w.seed) * 0.07)), 0, 7); ctx.fill();
+      ctx.strokeStyle = 'rgba(240,252,255,0.5)'; ctx.lineWidth = 1.6;
+      for (let i = -3; i <= 3; i++) {
+        ctx.beginPath();
+        ctx.moveTo(top.sx + i * topW * 0.26, top.sy + 4);
+        ctx.quadraticCurveTo(head.sx + i * botW * 0.3, (top.sy + head.sy) / 2,
+          head.sx + i * botW * 0.27, head.sy);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(244,253,255,0.9)';
+      for (let i = 0; i < 22; i++) {
+        const t = hash2(i, w.seed);
+        const ex = top.sx + (head.sx - top.sx) * t +
+          (hash2(w.seed, i) - 0.5) * 2 * (topW + (botW - topW) * t);
+        const ey = top.sy + (head.sy - top.sy) * t;
+        ctx.beginPath(); ctx.arc(ex, ey, 1.2 + hash2(i * 3, w.seed) * 2.6, 0, 7); ctx.fill();
       }
     }
     for (const sp of state.splashes) {
       const q = this.project(cam, sp.x, sp.y, terrainHeight(sp.x, sp.y) + 8);
       if (!q) continue;
       const age = state.time - sp.t;
-      const s = Math.min(150, (64 + age * 210) * q.f);
-      // Expanding foam ring, spray crown, then rising steam.
-      ctx.strokeStyle = `rgba(205,238,255,${Math.max(0, 0.9 - age * 0.62)})`;
-      ctx.lineWidth = Math.max(1.5, 6 * q.f);
+      const s = Math.min(190, (80 + age * 260) * q.f);
+      ctx.strokeStyle = `rgba(214,244,255,${Math.max(0, 0.92 - age * 0.6)})`;
+      ctx.lineWidth = Math.max(1.6, 7 * q.f);
       ctx.beginPath(); ctx.ellipse(q.sx, q.sy, s, s * 0.3, 0, 0, 7); ctx.stroke();
-      ctx.fillStyle = `rgba(230,248,255,${Math.max(0, 0.55 - age * 0.5)})`;
-      for (let i = 0; i < 9; i++) {
-        const a = i / 9 * Math.PI * 2 + sp.x * 0.01;
+      ctx.strokeStyle = `rgba(240,252,255,${Math.max(0, 0.6 - age * 0.45)})`;
+      ctx.beginPath(); ctx.ellipse(q.sx, q.sy, s * 0.62, s * 0.19, 0, 0, 7); ctx.stroke();
+      ctx.fillStyle = `rgba(238,252,255,${Math.max(0, 0.75 - age * 0.55)})`;
+      for (let i = 0; i < 14; i++) {
+        const a = i / 14 * Math.PI * 2 + sp.x * 0.01;
         ctx.beginPath();
-        ctx.arc(q.sx + Math.cos(a) * s * 0.62, q.sy - Math.abs(Math.sin(a)) * s * 0.3 - age * 26 * q.f,
-          Math.max(1, s * 0.09), 0, 7);
+        ctx.arc(q.sx + Math.cos(a) * s * 0.7,
+          q.sy - Math.abs(Math.sin(a)) * s * 0.42 - age * 30 * q.f,
+          Math.max(1.2, s * 0.08), 0, 7);
         ctx.fill();
       }
-      for (let k = 0; k < 4; k++) {
-        const px = q.sx + (hash2(k, sp.x | 0) - 0.5) * s * 1.1;
-        const py = q.sy - s * (0.28 + age * 0.75) - k * s * 0.16;
-        const pr = s * (0.3 + k * 0.11 + age * 0.22);
-        const g = ctx.createRadialGradient(px, py, 1, px, py, pr);
-        g.addColorStop(0, `rgba(242,246,248,${Math.max(0, 0.5 - age * 0.34)})`);
-        g.addColorStop(1, 'rgba(242,246,248,0)');
+      for (let k = 0; k < 6; k++) {                          // steam column
+        const px = q.sx + (hash2(k, sp.x | 0) - 0.5) * s * 1.2;
+        const py = q.sy - s * (0.24 + age * 0.85) - k * s * 0.17;
+        const pr = s * (0.3 + k * 0.12 + age * 0.26);
+        const g = ctx.createRadialGradient(px, py - pr * 0.4, 1, px, py, pr);
+        g.addColorStop(0, `rgba(246,250,252,${Math.max(0, 0.58 - age * 0.36)})`);
+        g.addColorStop(1, 'rgba(246,250,252,0)');
         ctx.fillStyle = g;
-        ctx.beginPath(); ctx.ellipse(px, py, pr * 1.2, pr * 0.72, 0, 0, 7); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(px, py, pr * 1.25, pr * 0.74, 0, 0, 7); ctx.fill();
       }
     }
   }
@@ -452,199 +545,247 @@ export class Renderer {
     ctx.stroke();
   }
   aircraft(cam, state) {
+    // Chase view from above-behind: the airframe is drawn in plan-oblique
+    // so its length reads — nose far and small, tail near, wing across the
+    // middle, engines ahead of the leading edge, boat hull underneath.
     const { ctx } = this;
     const p = state.plane;
-    const cx = W / 2, cy = H * 0.585;
     ctx.save();
-    ctx.translate(cx, cy + p.pitch * 22);
-    ctx.rotate(-p.roll * 0.85);
-    const s = 1.5;
-    ctx.scale(s, s);
-    const IVORY = '#f2ead6', IVORY_SH = '#cfc2a4', RED = '#c03924', RED_SH = '#8e2a1a', DARK = '#33302c';
-    // Soft shadow far below only when low (reads as height, not a blob).
+    ctx.translate(W / 2, H * 0.56 + p.pitch * 20 - this.dropBlend * 122);
+    ctx.rotate(-p.roll * 0.82);
+    ctx.scale(1.42, 1.42);
+    const IVORY = '#f4ecd8', IVORY_SH = '#c9b995', RED = '#c03924',
+      RED_SH = '#8a2817', DARK = '#2e2b28';
     const agl = p.alt - terrainHeight(p.x, p.y);
-    if (agl < 260) {
-      ctx.fillStyle = `rgba(18,22,20,${0.3 * (1 - agl / 260)})`;
-      ctx.beginPath(); ctx.ellipse(6, 58 + agl * 0.12, 96, 12, 0, 0, 7); ctx.fill();
+    if (agl < 300) {
+      ctx.fillStyle = `rgba(16,20,18,${0.3 * (1 - agl / 300)})`;
+      ctx.beginPath(); ctx.ellipse(10, 96 + agl * 0.1, 118, 13, 0, 0, 7); ctx.fill();
     }
-    // Tailplane first (behind fin), with red tips and shading.
+    // ---- tailplane (nearest, widest chord) with red tips
     for (const side of [-1, 1]) {
-      ctx.fillStyle = IVORY_SH;
+      const g = ctx.createLinearGradient(0, 52, 0, 78);
+      g.addColorStop(0, IVORY); g.addColorStop(1, IVORY_SH);
+      ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(side * 3, -14); ctx.lineTo(side * 52, -6); ctx.lineTo(side * 54, 1); ctx.lineTo(side * 5, -4);
+      ctx.moveTo(side * 4, 56); ctx.lineTo(side * 62, 62);
+      ctx.lineTo(side * 64, 72); ctx.lineTo(side * 5, 74);
       ctx.closePath(); ctx.fill();
       ctx.fillStyle = RED;
       ctx.beginPath();
-      ctx.moveTo(side * 42, -8); ctx.lineTo(side * 52, -6); ctx.lineTo(side * 54, 1); ctx.lineTo(side * 44, -1);
+      ctx.moveTo(side * 48, 60.4); ctx.lineTo(side * 62, 62);
+      ctx.lineTo(side * 64, 72); ctx.lineTo(side * 50, 71.4);
       ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = 'rgba(96,84,66,0.5)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(side * 8, 68); ctx.lineTo(side * 60, 68.6); ctx.stroke();
     }
-    // Main wing: slight dihedral, tapered, top lit / underside shaded,
-    // red tip bands, flap and aileron lines, panel seams.
+    // ---- main wing: swept, tapered, dihedral; lit top, shaded trailing edge
     for (const side of [-1, 1]) {
-      const tipY = -16, rootY = 2;
-      ctx.fillStyle = IVORY;
+      const g = ctx.createLinearGradient(0, -34, 0, 8);
+      g.addColorStop(0, '#faf3e0'); g.addColorStop(0.55, IVORY); g.addColorStop(1, IVORY_SH);
+      ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(side * 8, rootY - 9);
-      ctx.lineTo(side * 132, tipY - 4);
-      ctx.lineTo(side * 136, tipY + 5);
-      ctx.lineTo(side * 10, rootY + 7);
+      ctx.moveTo(side * 10, -30);                    // root leading edge
+      ctx.lineTo(side * 148, -44);                   // tip leading (swept, raised)
+      ctx.quadraticCurveTo(side * 156, -42, side * 154, -34);
+      ctx.lineTo(side * 148, -26);                   // tip trailing
+      ctx.lineTo(side * 12, 2);                      // root trailing
       ctx.closePath(); ctx.fill();
-      ctx.fillStyle = 'rgba(120,104,80,0.35)';                    // trailing shade
+      ctx.fillStyle = 'rgba(116,98,72,0.34)';        // trailing-edge shade
       ctx.beginPath();
-      ctx.moveTo(side * 10, rootY + 2); ctx.lineTo(side * 136, tipY + 5);
-      ctx.lineTo(side * 10, rootY + 7); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = RED;                                          // tip band
+      ctx.moveTo(side * 12, -6); ctx.lineTo(side * 148, -26);
+      ctx.lineTo(side * 12, 2); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = RED;                           // tip band following sweep
       ctx.beginPath();
-      ctx.moveTo(side * 106, tipY + 1); ctx.lineTo(side * 132, tipY - 4);
-      ctx.lineTo(side * 136, tipY + 5); ctx.lineTo(side * 108, tipY + 9);
+      ctx.moveTo(side * 118, -40.6); ctx.lineTo(side * 148, -44);
+      ctx.quadraticCurveTo(side * 156, -42, side * 154, -34);
+      ctx.lineTo(side * 148, -26); ctx.lineTo(side * 120, -29.4);
       ctx.closePath(); ctx.fill();
       ctx.strokeStyle = 'rgba(96,84,66,0.55)'; ctx.lineWidth = 1.1;
-      ctx.beginPath();                                             // flap line
-      ctx.moveTo(side * 18, rootY + 3.4); ctx.lineTo(side * 104, tipY + 7.4); ctx.stroke();
-      for (const fx of [44, 72]) {                                 // panel seams
+      ctx.beginPath();                               // flap/aileron hinge line
+      ctx.moveTo(side * 20, -4); ctx.lineTo(side * 116, -28); ctx.stroke();
+      for (const fx of [52, 86]) {                   // panel seams
         ctx.beginPath();
-        ctx.moveTo(side * fx, rootY - 6 + (fx / 132) * (tipY - rootY + 5));
-        ctx.lineTo(side * fx, rootY + 6 + (fx / 132) * (tipY - rootY + 3));
+        ctx.moveTo(side * fx, -30 - fx * 0.095);
+        ctx.lineTo(side * fx, -2 - fx * 0.19);
         ctx.stroke();
       }
-      // Engine nacelle: cowling, exhaust, prop disc with blade blur + hub.
-      const ex = side * 52, ey = -8;
-      ctx.fillStyle = IVORY_SH;
-      ctx.beginPath(); ctx.ellipse(ex, ey + 7, 13, 12, 0, 0, 7); ctx.fill();
+    }
+    // ---- long boat hull in plan-oblique: narrow bow far ahead, cabin,
+    //      wing saddle, tapering rear fuselage to the tail cone
+    const hullPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(0, -104);                           // bow tip
+      ctx.bezierCurveTo(11, -96, 17, -78, 19, -58);  // forebody
+      ctx.bezierCurveTo(21, -38, 21, -16, 18, 6);    // cabin / saddle
+      ctx.bezierCurveTo(15, 30, 10, 52, 5, 70);      // rear taper
+      ctx.quadraticCurveTo(0, 76, -5, 70);
+      ctx.bezierCurveTo(-10, 52, -15, 30, -18, 6);
+      ctx.bezierCurveTo(-21, -16, -21, -38, -19, -58);
+      ctx.bezierCurveTo(-17, -78, -11, -96, 0, -104);
+      ctx.closePath();
+    };
+    const hull = ctx.createLinearGradient(-22, 0, 22, 0);
+    hull.addColorStop(0, '#b7a37e'); hull.addColorStop(0.3, '#e9dcbc');
+    hull.addColorStop(0.52, '#fbf5e4'); hull.addColorStop(0.78, '#e2d2ac');
+    hull.addColorStop(1, '#9d8a64');
+    ctx.fillStyle = hull; hullPath(); ctx.fill();
+    // Red cheatlines converging with perspective along both flanks.
+    for (const side of [-1, 1]) {
       ctx.fillStyle = RED;
-      ctx.beginPath(); ctx.ellipse(ex, ey + 2, 12.4, 9, 0, 0, 7); ctx.fill();
-      ctx.fillStyle = 'rgba(255,240,214,0.5)';
-      ctx.beginPath(); ctx.ellipse(ex - 4, ey - 2, 5, 3, -0.5, 0, 7); ctx.fill();
-      ctx.fillStyle = DARK;
-      ctx.fillRect(ex + side * 9, ey + 10, 5, 3.4);                // exhaust
-      const propR = 30;
-      const pg = ctx.createRadialGradient(ex, ey - 3, 3, ex, ey - 3, propR);
-      pg.addColorStop(0, 'rgba(44,40,38,0.05)');
-      pg.addColorStop(0.82, 'rgba(44,40,38,0.16)');
-      pg.addColorStop(0.97, 'rgba(44,40,38,0.34)');
-      pg.addColorStop(1, 'rgba(44,40,38,0)');
-      ctx.fillStyle = pg;
-      ctx.beginPath(); ctx.arc(ex, ey - 3, propR, 0, 7); ctx.fill();
-      ctx.strokeStyle = 'rgba(38,34,32,0.55)'; ctx.lineWidth = 3.4; ctx.lineCap = 'round';
-      for (let b = 0; b < 3; b++) {
-        const pa = this.time * 42 + side + b * 2.094;
-        ctx.beginPath();
-        ctx.moveTo(ex, ey - 3);
-        ctx.lineTo(ex + Math.cos(pa) * propR * 0.94, ey - 3 + Math.sin(pa) * propR * 0.94);
-        ctx.stroke();
-      }
-      ctx.fillStyle = '#e8dcc0';
-      ctx.beginPath(); ctx.arc(ex, ey - 3, 4.4, 0, 7); ctx.fill();
-      // Wing float: torpedo body on twin struts with cross-bracing.
-      const fx2 = side * 88, fy = 34;
-      ctx.strokeStyle = '#5c554b'; ctx.lineWidth = 2.6;
       ctx.beginPath();
-      ctx.moveTo(side * 78, -4); ctx.lineTo(fx2 - 6, fy - 4);
-      ctx.moveTo(side * 98, -6); ctx.lineTo(fx2 + 7, fy - 4);
-      ctx.moveTo(side * 78, -4); ctx.lineTo(fx2 + 7, fy - 4);
-      ctx.stroke();
-      const fg = ctx.createLinearGradient(0, fy - 10, 0, fy + 11);
-      fg.addColorStop(0, '#f6efdc'); fg.addColorStop(0.45, RED); fg.addColorStop(1, RED_SH);
-      ctx.fillStyle = fg;
-      ctx.beginPath();
-      ctx.moveTo(fx2 - 17, fy + 2);
-      ctx.quadraticCurveTo(fx2 - 12, fy - 10, fx2 + 4, fy - 10);
-      ctx.quadraticCurveTo(fx2 + 18, fy - 7, fx2 + 18, fy + 1);
-      ctx.quadraticCurveTo(fx2 + 10, fy + 11, fx2 - 4, fy + 11);
-      ctx.quadraticCurveTo(fx2 - 16, fy + 10, fx2 - 17, fy + 2);
+      ctx.moveTo(side * 13.5, -72);
+      ctx.bezierCurveTo(side * 19.5, -40, side * 19, -8, side * 15.5, 22);
+      ctx.bezierCurveTo(side * 12, 42, side * 8, 58, side * 4.6, 68);
+      ctx.lineTo(side * 2.6, 66);
+      ctx.bezierCurveTo(side * 6, 52, side * 10, 36, side * 13, 16);
+      ctx.bezierCurveTo(side * 16.4, -10, side * 16.6, -42, side * 11, -70);
       ctx.closePath(); ctx.fill();
     }
-    // Boat hull fuselage: rounded deck, V bottom, step, cheatline, windows.
-    const hull = ctx.createLinearGradient(-24, 0, 24, 0);
-    hull.addColorStop(0, '#d9cdb0'); hull.addColorStop(0.32, '#f8f2e2');
-    hull.addColorStop(0.62, '#efe4ca'); hull.addColorStop(1, '#b3a17e');
-    ctx.fillStyle = hull;
+    // Deck spine highlight + hull step shadow across the planing bottom.
+    ctx.fillStyle = 'rgba(255,252,240,0.65)';
     ctx.beginPath();
-    ctx.moveTo(-21, -26);
-    ctx.quadraticCurveTo(-25, 2, -16, 22);
-    ctx.quadraticCurveTo(-8, 36, 0, 40);                           // V bottom
-    ctx.quadraticCurveTo(8, 36, 16, 22);
-    ctx.quadraticCurveTo(25, 2, 21, -26);
-    ctx.quadraticCurveTo(10, -36, 0, -36);
-    ctx.quadraticCurveTo(-10, -36, -21, -26);
+    ctx.moveTo(-4.5, -92); ctx.quadraticCurveTo(0, -98, 4.5, -92);
+    ctx.bezierCurveTo(6, -50, 5.5, 0, 3, 52);
+    ctx.quadraticCurveTo(0, 58, -3, 52);
+    ctx.bezierCurveTo(-5.5, 0, -6, -50, -4.5, -92);
     ctx.closePath(); ctx.fill();
-    ctx.fillStyle = 'rgba(120,100,74,0.4)';                        // hull shading right
-    ctx.beginPath();
-    ctx.moveTo(6, -34); ctx.quadraticCurveTo(25, 2, 16, 22);
-    ctx.quadraticCurveTo(8, 36, 0, 40); ctx.quadraticCurveTo(10, 10, 6, -34);
-    ctx.closePath(); ctx.fill();
-    ctx.fillStyle = RED;                                           // cheatline
-    ctx.beginPath();
-    ctx.moveTo(-23.4, 6); ctx.quadraticCurveTo(0, 12, 23.4, 6);
-    ctx.lineTo(21.6, 15); ctx.quadraticCurveTo(0, 21, -21.6, 15);
-    ctx.closePath(); ctx.fill();
-    ctx.fillStyle = RED_SH;                                        // hull bottom paint
-    ctx.beginPath();
-    ctx.moveTo(-16, 22); ctx.quadraticCurveTo(0, 30, 16, 22);
-    ctx.quadraticCurveTo(8, 36, 0, 40); ctx.quadraticCurveTo(-8, 36, -16, 22);
-    ctx.closePath(); ctx.fill();
-    // Cabin windows row + cockpit glass with frames and glint.
-    ctx.fillStyle = '#22384a';
-    for (const side of [-1, 1]) for (let i = 0; i < 3; i++) {
-      ctx.beginPath();
-      ctx.roundRect(side * 16.5 - 2.6, -12 + i * 8, 5.2, 4.6, 2);
-      ctx.fill();
-    }
-    const glass = ctx.createLinearGradient(-14, -36, 14, -18);
-    glass.addColorStop(0, '#7fb2cc'); glass.addColorStop(0.5, '#2c4a60'); glass.addColorStop(1, '#16262f');
+    ctx.fillStyle = 'rgba(90,74,52,0.4)';
+    ctx.fillRect(-16.5, 8, 33, 4.5);                 // the step
+    // Cockpit glass ahead of the wing, framed, with glint.
+    const glass = ctx.createLinearGradient(-13, -84, 13, -58);
+    glass.addColorStop(0, '#8fc0d8'); glass.addColorStop(0.5, '#33566c');
+    glass.addColorStop(1, '#15242e');
     ctx.fillStyle = glass;
     ctx.beginPath();
-    ctx.moveTo(-15, -24); ctx.quadraticCurveTo(0, -35, 15, -24);
-    ctx.quadraticCurveTo(12, -16, 0, -15); ctx.quadraticCurveTo(-12, -16, -15, -24);
+    ctx.moveTo(-12.5, -66);
+    ctx.bezierCurveTo(-12, -80, -6, -88, 0, -88);
+    ctx.bezierCurveTo(6, -88, 12, -80, 12.5, -66);
+    ctx.quadraticCurveTo(0, -60, -12.5, -66);
     ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = 'rgba(240,234,216,0.85)'; ctx.lineWidth = 1.6;
-    ctx.beginPath(); ctx.moveTo(0, -34); ctx.lineTo(0, -15.4);
-    ctx.moveTo(-8, -30); ctx.lineTo(-6.4, -16.4);
-    ctx.moveTo(8, -30); ctx.lineTo(6.4, -16.4); ctx.stroke();
-    ctx.fillStyle = 'rgba(220,242,255,0.55)';
-    ctx.beginPath(); ctx.ellipse(-6, -28, 5.4, 2.6, -0.5, 0, 7); ctx.fill();
-    // Dorsal fin rising to the tail, red with ivory flash + registration.
-    const fin = ctx.createLinearGradient(-8, 0, 10, 0);
-    fin.addColorStop(0, RED_SH); fin.addColorStop(0.45, RED); fin.addColorStop(1, '#a93420');
+    ctx.strokeStyle = 'rgba(244,236,216,0.9)'; ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.moveTo(0, -87.4); ctx.lineTo(0, -62);
+    ctx.moveTo(-7.5, -83); ctx.lineTo(-6, -63.4);
+    ctx.moveTo(7.5, -83); ctx.lineTo(6, -63.4);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(224,246,255,0.6)';
+    ctx.beginPath(); ctx.ellipse(-5.5, -79, 4.6, 7, 0.35, 0, 7); ctx.fill();
+    // Cabin windows down both flanks, shrinking toward the tail.
+    ctx.fillStyle = '#22384a';
+    for (const side of [-1, 1]) for (let i = 0; i < 4; i++) {
+      const wy = -48 + i * 15, wx = side * (17.6 - i * 1.1);
+      ctx.beginPath(); ctx.roundRect(wx - 2.5, wy, 5, 6.4 - i * 0.5, 2); ctx.fill();
+    }
+    // ---- engines ahead of the leading edge: nacelle body trailing back
+    //      over the wing, prop disc in front of the cowling
+    for (const side of [-1, 1]) {
+      const ex = side * 58;
+      const nac = ctx.createLinearGradient(ex - 12, 0, ex + 12, 0);
+      nac.addColorStop(0, IVORY_SH); nac.addColorStop(0.45, '#faf3e0');
+      nac.addColorStop(1, '#a8946e');
+      ctx.fillStyle = nac;
+      ctx.beginPath();
+      ctx.moveTo(ex, -62);
+      ctx.bezierCurveTo(ex + 11, -58, ex + 12, -40, ex + 9, -22);
+      ctx.bezierCurveTo(ex + 6, -10, ex - 6, -10, ex - 9, -22);
+      ctx.bezierCurveTo(ex - 12, -40, ex - 11, -58, ex, -62);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = RED;                           // cowling ring
+      ctx.beginPath(); ctx.ellipse(ex, -56, 10.6, 7.6, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = DARK;                          // intake + exhaust
+      ctx.beginPath(); ctx.ellipse(ex, -57.5, 6.4, 4.2, 0, 0, 7); ctx.fill();
+      ctx.fillRect(ex + side * 9, -30, 4.6, 9);
+      const propR = 33, py = -60;
+      const pg = ctx.createRadialGradient(ex, py, 3, ex, py, propR);
+      pg.addColorStop(0, 'rgba(42,38,36,0.04)');
+      pg.addColorStop(0.8, 'rgba(42,38,36,0.15)');
+      pg.addColorStop(0.96, 'rgba(42,38,36,0.36)');
+      pg.addColorStop(1, 'rgba(42,38,36,0)');
+      ctx.fillStyle = pg;
+      ctx.beginPath(); ctx.ellipse(ex, py, propR, propR * 0.92, 0, 0, 7); ctx.fill();
+      ctx.strokeStyle = 'rgba(36,32,30,0.6)'; ctx.lineWidth = 3.6; ctx.lineCap = 'round';
+      for (let b = 0; b < 3; b++) {
+        const pa = this.time * 44 + side * 1.3 + b * 2.094;
+        ctx.beginPath(); ctx.moveTo(ex, py);
+        ctx.lineTo(ex + Math.cos(pa) * propR * 0.95, py + Math.sin(pa) * propR * 0.88);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#e8dcc0';                     // spinner
+      ctx.beginPath(); ctx.ellipse(ex, py, 4.6, 5.6, 0, 0, 7); ctx.fill();
+    }
+    // ---- wing floats: long boat shapes aligned with the airflow,
+    //      on paired struts with cross-bracing
+    for (const side of [-1, 1]) {
+      const fx = side * 102;
+      ctx.strokeStyle = '#575046'; ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.moveTo(side * 92, -30); ctx.lineTo(fx - 4, -6);
+      ctx.moveTo(side * 112, -32); ctx.lineTo(fx + 4, -6);
+      ctx.moveTo(side * 92, -30); ctx.lineTo(fx + 4, 16);
+      ctx.moveTo(side * 112, -32); ctx.lineTo(fx - 4, 16);
+      ctx.stroke();
+      const fg = ctx.createLinearGradient(fx - 9, 0, fx + 9, 0);
+      fg.addColorStop(0, RED_SH); fg.addColorStop(0.4, '#f6efdc');
+      fg.addColorStop(0.62, RED); fg.addColorStop(1, RED_SH);
+      ctx.fillStyle = fg;
+      ctx.beginPath();
+      ctx.moveTo(fx, -22);                           // pointed bow
+      ctx.bezierCurveTo(fx + 8, -14, fx + 9, 2, fx + 6.5, 20);
+      ctx.quadraticCurveTo(fx + 3, 32, fx, 34);      // tapered stern
+      ctx.quadraticCurveTo(fx - 3, 32, fx - 6.5, 20);
+      ctx.bezierCurveTo(fx - 9, 2, fx - 8, -14, fx, -22);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,252,240,0.55)';      // deck highlight
+      ctx.beginPath(); ctx.ellipse(fx - 2, 2, 2.6, 20, 0, 0, 7); ctx.fill();
+    }
+    // ---- vertical fin rising from the rear fuselage toward the camera:
+    //      tall, tapered, red with ivory flash and registration
+    const fin = ctx.createLinearGradient(-9, 0, 11, 0);
+    fin.addColorStop(0, RED_SH); fin.addColorStop(0.42, RED); fin.addColorStop(1, '#a93420');
     ctx.fillStyle = fin;
     ctx.beginPath();
-    ctx.moveTo(-10, -18);
-    ctx.quadraticCurveTo(-8, -52, -1, -68);
-    ctx.quadraticCurveTo(9, -68, 11, -58);
-    ctx.quadraticCurveTo(11, -34, 10, -16);
-    ctx.quadraticCurveTo(0, -11, -10, -18);
+    ctx.moveTo(-7.5, 68);
+    ctx.bezierCurveTo(-8.5, 34, -6, 2, -2.5, -22);   // leading edge sweep
+    ctx.quadraticCurveTo(2, -30, 7.5, -26);          // rounded top
+    ctx.bezierCurveTo(10, 4, 9.5, 38, 8, 68);        // trailing edge / rudder
+    ctx.quadraticCurveTo(0, 73, -7.5, 68);
     ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(70,20,12,0.55)'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(5.6, -22); ctx.bezierCurveTo(7.4, 10, 7, 40, 5.8, 66);
+    ctx.stroke();                                    // rudder hinge
     ctx.fillStyle = IVORY;
     ctx.beginPath();
-    ctx.moveTo(-4.6, -44); ctx.quadraticCurveTo(2, -47, 8.6, -45);
-    ctx.lineTo(8.8, -38); ctx.quadraticCurveTo(2, -40, -4.2, -37);
+    ctx.moveTo(-5.4, 22); ctx.quadraticCurveTo(1, 18.6, 8.2, 21);
+    ctx.lineTo(8.4, 30); ctx.quadraticCurveTo(1, 27.4, -5, 31);
     ctx.closePath(); ctx.fill();
     ctx.fillStyle = '#fff6e2';
-    ctx.font = '800 8.6px system-ui, sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('FB-07', 1.2, -54);
-    // Navigation lights.
-    ctx.fillStyle = '#ff5a4a'; ctx.beginPath(); ctx.arc(-136, -11, 3, 0, 7); ctx.fill();
-    ctx.fillStyle = '#5aff8a'; ctx.beginPath(); ctx.arc(136, -11, 3, 0, 7); ctx.fill();
-    if (p.scooping) {                                              // hull spray fans
+    ctx.font = '800 9.5px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('FB-07', 2.4, 14);
+    // Navigation lights at the wingtips.
+    ctx.fillStyle = '#ff5a4a'; ctx.beginPath(); ctx.arc(-154, -35, 3.2, 0, 7); ctx.fill();
+    ctx.fillStyle = '#5aff8a'; ctx.beginPath(); ctx.arc(154, -35, 3.2, 0, 7); ctx.fill();
+    if (p.scooping) {                                // hull + float spray
       for (const side of [-1, 1]) {
-        ctx.strokeStyle = 'rgba(228,248,255,0.75)'; ctx.lineWidth = 2.4;
-        for (let i = 0; i < 6; i++) {
+        ctx.strokeStyle = 'rgba(232,250,255,0.8)'; ctx.lineWidth = 2.6;
+        for (let i = 0; i < 7; i++) {
           const ph = hash2(i, Math.floor(this.time * 11));
           ctx.beginPath();
-          ctx.moveTo(side * 14, 34);
-          ctx.quadraticCurveTo(side * (44 + ph * 30), 30 - ph * 12, side * (78 + ph * 44), 46 + ph * 10);
+          ctx.moveTo(side * 15, 26);
+          ctx.quadraticCurveTo(side * (52 + ph * 36), 34 - ph * 16,
+            side * (96 + ph * 52), 62 + ph * 14);
           ctx.stroke();
         }
       }
-      ctx.fillStyle = 'rgba(235,250,255,0.9)';
-      for (let i = 0; i < 22; i++) {
-        const ox = (hash2(i, Math.floor(this.time * 10)) - 0.5) * 210;
-        ctx.beginPath(); ctx.arc(ox, 42 + hash2(i, 3) * 20, 1.8 + hash2(i, 8) * 1.8, 0, 7); ctx.fill();
+      ctx.fillStyle = 'rgba(238,252,255,0.92)';
+      for (let i = 0; i < 16; i++) {
+        const ox = (hash2(i, Math.floor(this.time * 10)) - 0.5) * 250;
+        ctx.beginPath(); ctx.arc(ox, 52 + hash2(i, 3) * 26, 1.9 + hash2(i, 8) * 1.9, 0, 7);
+        ctx.fill();
       }
     }
-    if (p.water > 4 && state.parcels.length) {                     // drop doors open cue
-      ctx.fillStyle = 'rgba(170,220,250,0.8)';
-      ctx.beginPath(); ctx.ellipse(0, 44, 13, 4.6, 0, 0, 7); ctx.fill();
+    if (state.parcels.length) {                      // drop doors open cue
+      ctx.fillStyle = 'rgba(178,228,252,0.85)';
+      ctx.beginPath(); ctx.ellipse(0, 30, 12, 7, 0, 0, 7); ctx.fill();
     }
     ctx.restore();
   }
@@ -726,6 +867,37 @@ export class Renderer {
     ctx.beginPath(); ctx.moveTo(W / 2 - 22, gy); ctx.lineTo(W / 2 - 4, gy);
     ctx.moveTo(W / 2 + 20, gy); ctx.lineTo(W / 2 + 38, gy); ctx.stroke();
     dial(W / 2 + 108, gy, 44, Math.max(0, p.alt - terrainHeight(p.x, p.y)) / 900, 'ALT', '#d8b878');
+    // Numeric readout: speed, height above ground, vertical speed and
+    // whether the scoop conditions are met right now.
+    {
+      const aglNow = Math.max(0, p.alt - terrainHeight(p.x, p.y));
+      const overLake = lakeFactor(p.x, p.y) < 0.92;
+      const spdOk = p.speed > 34 && p.speed < 78;
+      const altOk = aglNow > 2 && aglNow < 26;
+      const lvlOk = Math.abs(p.roll) < 0.32;
+      const ready = overLake && spdOk && altOk && lvlOk && p.water < p.tankCap;
+      const rx = 24, ry = H - 158;
+      ctx.fillStyle = 'rgba(12,16,22,0.88)';
+      ctx.beginPath(); ctx.roundRect(rx, ry, 252, 128, 10); ctx.fill();
+      ctx.strokeStyle = ready ? '#5aff8a' : 'rgba(216,184,120,0.7)';
+      ctx.lineWidth = ready ? 2.6 : 1.4; ctx.stroke();
+      ctx.textAlign = 'left';
+      const row = (label, val, y, ok) => {
+        ctx.fillStyle = '#cbbd9d'; ctx.font = '700 12.5px system-ui, sans-serif';
+        ctx.fillText(label, rx + 16, y);
+        ctx.fillStyle = ok === undefined ? '#f3e8d2' : ok ? '#5aff8a' : '#ffb27a';
+        ctx.font = '800 17px system-ui, sans-serif'; ctx.textAlign = 'right';
+        ctx.fillText(val, rx + 236, y); ctx.textAlign = 'left';
+      };
+      row('SPD', `${Math.round(p.speed * 3.6)} km/h`, ry + 28, spdOk);
+      row('AGL', `${Math.round(aglNow)} m`, ry + 54, altOk);
+      row('V/S', `${p.vs >= 0 ? '+' : ''}${p.vs.toFixed(1)} m/s`, ry + 80);
+      ctx.fillStyle = ready ? '#5aff8a' : p.scooping ? '#8fd0f2' : '#8a8272';
+      ctx.font = '800 14.5px system-ui, sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(p.scooping ? 'SCOOPING' : ready ? 'SCOOP READY' :
+        !overLake ? 'SCOOP: not over lake' : !altOk ? 'SCOOP: height 2-26 m' :
+        !spdOk ? 'SCOOP: speed 122-281' : 'SCOOP: level wings', rx + 126, ry + 110);
+    }
     // Prop blur arcs at the edges only.
     ctx.strokeStyle = 'rgba(30,28,28,0.16)'; ctx.lineWidth = 26;
     for (const side of [-1, 1]) {

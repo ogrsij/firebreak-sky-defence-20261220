@@ -188,8 +188,18 @@ canvas.addEventListener('pointerdown', e => {
   }
 });
 canvas.addEventListener('pointermove', e => { if (mouseSteer) mouseSteer = canvasPos(e); });
-addEventListener('pointerup', () => { mouseSteer = null; });
-canvas.addEventListener('dblclick', () => { if (state.screen === 'play') dropWater(); });
+// A short click/tap (little movement) drops water, matching the SPACE /
+// CLICK prompt; press-and-drag steers instead.
+let pressAt = null;
+canvas.addEventListener('pointerdown', e => { pressAt = { ...canvasPos(e), t: performance.now() }; });
+addEventListener('pointerup', e => {
+  if (pressAt && state.screen === 'play') {
+    const pos = canvasPos(e);
+    if (Math.hypot(pos.x - pressAt.x, pos.y - pressAt.y) < 9 && performance.now() - pressAt.t < 450)
+      dropWater();
+  }
+  pressAt = null; mouseSteer = null;
+});
 
 function dropWater() {
   if (state.screen !== 'play' || state.paused) return;
@@ -247,10 +257,15 @@ function step(dt) {
     w.vx += (env.windX - w.vx) * dt * 0.55;
     w.vy += (env.windY - w.vy) * dt * 0.55;
     w.x += w.vx * dt; w.y += w.vy * dt; w.alt += w.vz * dt;
+    w.trail.push({ x: w.x, y: w.y, alt: w.alt });
+    if (w.trail.length > 26) w.trail.shift();
     if (w.alt <= terrainHeight(w.x, w.y) + 4) {
-      const dropAlt = Math.max(0, p.alt - terrainHeight(w.x, w.y));
-      const quality = clamp(1.25 - dropAlt / 520, 0.3, 1.15) * clamp(1.2 - p.speed / 130, 0.45, 1.1);
-      const killed = state.fire.dropWater(w.x, w.y, 150 + w.amount * 0.55, (w.amount / 55) * quality);
+      // Quality from the release instant (stored on the parcel), and the
+      // debrief counts the actual units that left the tank.
+      const quality = clamp(1.25 - w.releaseAgl / 520, 0.3, 1.15) *
+        clamp(1.2 - w.releaseSpeed / 130, 0.45, 1.1);
+      const killed = state.fire.dropWater(w.x, w.y, 150 + w.amount * 0.55,
+        (w.amount / 55) * quality, w.amount);
       state.splashes.push({ x: w.x, y: w.y, t: state.time });
       say(killed > 2 ? `Direct hit — ${killed} cells doused` : killed > 0 ? 'Splash on the edge' :
         'Missed the front — check the aim ring', 2.6);

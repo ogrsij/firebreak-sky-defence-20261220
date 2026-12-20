@@ -52,12 +52,15 @@ export class Aircraft {
     this.stalled = !this.onGround && this.speed < stallSpeed;
     let climb = Math.sin(this.pitch) * this.speed * authority;
     if (this.stalled) climb -= (stallSpeed - this.speed) * 0.85;  // nose drops, lift fades
-    if (this.onGround) climb = Math.min(0, climb);
+    // Liftoff needs rotate speed AND a deliberate pitch-up: without it the
+    // hull stays glued to the strip however the ground falls away.
+    if (this.onGround && this.speed > 40 && this.pitch > 0.1 && climb > 1.2) this.onGround = false;
+    if (this.onGround) climb = 0;
     // Fire thermals and gusts shove the aircraft around near the front.
     const turb = env.turbulence * (0.5 + env.gusts);
     const shake = Math.sin(env.time * 7.3 + this.x * 0.01) * turb;
-    this.vs = climb + shake * 2.4;
-    this.alt += this.vs * dt;
+    this.vs = this.onGround ? 0 : climb + shake * 2.4;
+    this.alt = this.onGround ? ground + 3 : this.alt + this.vs * dt;
     const vx = Math.sin(this.heading) * this.speed + env.windX;
     const vy = Math.cos(this.heading) * this.speed + env.windY;
     this.x += vx * dt; this.y += vy * dt;
@@ -94,7 +97,7 @@ export class Aircraft {
       } else {
         this.crash(onStrip ? 'Hard arrival on the strip' : 'Struck the terrain');
       }
-    } else if (agl > 14) {
+    } else if (!this.onGround && agl > 14) {
       this.onGround = false;
     }
     // Heat damage when low over burning ground.
@@ -130,6 +133,10 @@ export class Aircraft {
       vx: Math.sin(this.heading) * this.speed + env.windX,
       vy: Math.cos(this.heading) * this.speed + env.windY,
       vz: this.vs, amount,
+      // Release-instant values: drop quality is judged on these, not on
+      // wherever the aircraft happens to be when the water lands.
+      releaseAgl: Math.max(0, this.alt - terrainHeight(this.x, this.y)),
+      releaseSpeed: this.speed, trail: [],
     };
   }
   // Where a drop released now would land: the pilot's aim marker.

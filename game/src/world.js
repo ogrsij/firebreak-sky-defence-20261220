@@ -10,6 +10,7 @@ export function hash2(x, y) {
   let h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
   return h - Math.floor(h);
 }
+function clamp01(v) { return Math.max(0, Math.min(1, v)); }
 function smoothNoise(x, y) {
   const xi = Math.floor(x), yi = Math.floor(y);
   const xf = x - xi, yf = y - yi;
@@ -40,7 +41,6 @@ export function runwayLocal(x, y) {
 
 export function terrainHeight(x, y) {
   const lf = lakeFactor(x, y);
-  if (lf < 1.25) return -6 + lf * 10;                       // lake bed and shore
   let h = 60 + smoothNoise(x / 1500, y / 1500) * 260 + smoothNoise(x / 520, y / 520) * 90;
   h += Math.max(0, (y - 4300) / 2100) ** 2 * 620;           // northern ridge
   h += Math.max(0, (x - 5400) / 1000) ** 2 * 300;           // eastern shoulder
@@ -53,6 +53,13 @@ export function terrainHeight(x, y) {
     const d = Math.hypot(x - a.x, y - a.y);
     const f = Math.max(0, 1 - d / (a.r * 1.7));
     h = h * (1 - f * 0.75) + (95 + a.x / 90) * f * 0.75;    // settled ground
+  }
+  // Lake basin carved with a long smooth ramp: no cliff at the shoreline.
+  if (lf < 3.4) {
+    const bed = -8 + Math.min(1, lf) * 12;                  // -8 centre -> 4 shore
+    const t = clamp01((lf - 0.8) / 2.6);
+    const s = t * t * (3 - 2 * t);
+    h = bed * (1 - s) + Math.max(h, 14) * s;
   }
   return h;
 }
@@ -167,8 +174,8 @@ export class FireGrid {
   }
   // A water drop landing at (x,y): strength falls with altitude and speed,
   // handled by the caller. Soaks ground and kills burning cells it covers.
-  dropWater(x, y, radius, strength) {
-    this.drops++; this.waterUsed += strength;
+  dropWater(x, y, radius, strength, amount = strength) {
+    this.drops++; this.waterUsed += amount;   // actual tank units released
     let killed = 0;
     const gx = Math.floor(x / CELL), gy = Math.floor(y / CELL);
     const r = Math.ceil(radius / CELL);
