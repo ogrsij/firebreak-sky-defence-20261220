@@ -111,8 +111,9 @@ export class Renderer {
     const { ctx } = this;
     const horizon = H * 0.46 + cam.pitch * 520;
     const layers = [
-      { amp: 118, base: horizon + 6, col: mix([116, 138, 164], [84, 82, 116], mission.dusk), snow: 0.55 },
-      { amp: 82, base: horizon + 26, col: mix([84, 110, 116], [66, 70, 92], mission.dusk), snow: 0.3 },
+      { amp: 104, base: horizon + 4, col: mix([104, 132, 158], [76, 78, 112], mission.dusk), snow: 0.4 },
+      { amp: 72, base: horizon + 30, col: mix([62, 102, 104], [52, 66, 86], mission.dusk), snow: 0.16 },
+      { amp: 42, base: horizon + 58, col: mix([44, 88, 66], [40, 58, 62], mission.dusk), snow: 0 },
     ];
     for (const [li, L] of layers.entries()) {
       ctx.fillStyle = css(L.col, 0.92);
@@ -164,12 +165,13 @@ export class Renderer {
       else if (kind === 'rock') col = [128, 112, 104];
       else if (kind === 'alpine') col = mix([150, 158, 150], [226, 232, 240], clamp((h - 500) / 260, 0, 1));
       else if (kind === 'settled') col = [150, 138, 96];
-      else col = mix(mix([40, 92, 48], [86, 126, 56], hash2(c.gx, c.gy)), [126, 138, 72], clamp((h - 260) / 700, 0, 0.45));
-      // Slope shading from the west sun + aerial perspective.
-      const shade = 0.82 + clamp((terrainHeight(c.cx + 120, c.cy) - h) / 90, -0.25, 0.3);
+      else col = mix(mix([30, 78, 42], [70, 116, 52], hash2(c.gx, c.gy)), [104, 128, 66], clamp((h - 260) / 700, 0, 0.4));
+      // Slope shading from the west sun + aerial perspective. Keep facet
+      // contrast low: rolling forested hills, not a patchwork quilt.
+      const shade = 0.9 + clamp((terrainHeight(c.cx + 120, c.cy) - h) / 160, -0.14, 0.16);
       col = col.map(v => v * shade);
-      const fog = clamp((c.dist - 900) / 2400, 0, 0.72);
-      col = mix(col, mix([214, 178, 150], [150, 104, 96], dusk), fog);
+      const fog = clamp((c.dist - 1100) / 2600, 0, 0.58);
+      col = mix(col, mix([168, 178, 170], [132, 104, 102], dusk), fog);
       ctx.fillStyle = css(col);
       ctx.beginPath();
       ctx.moveTo(c.pts[0].sx, c.pts[0].sy);
@@ -190,9 +192,29 @@ export class Renderer {
       }
       // Varied pines on near forest; charred trunks where burned, dark wet
       // canopy where soaked. Three silhouettes, trunks and layered crowns.
-      if ((kind === 'forest' || fs === 2) && c.dist < 1650) {
+      if ((kind === 'forest' || fs === 2) && c.dist < 2100) {
+        // Canopy texture first: many small crowns so the valley reads as
+        // continuous forest at screenshot size, then hero pines on top.
+        if (fs !== 2) {
+          const dots = c.dist < 900 ? 9 : c.dist < 1500 ? 5 : 3;
+          for (let dI = 0; dI < dots; dI++) {
+            const dx = c.cx + (hash2(c.gx * 13 + dI, c.gy * 7) - 0.5) * step;
+            const dy = c.cy + (hash2(c.gx * 5, c.gy * 13 + dI) - 0.5) * step;
+            if (groundKind(dx, dy) === 'water') continue;
+            const q = this.project(cam, dx, dy, terrainHeight(dx, dy));
+            if (!q) continue;
+            const r = Math.max(1.2, (7 + hash2(dI, c.gx) * 9) * q.f);
+            const tone = mix([22, 62, 34], [86, 128, 58], hash2(dI * 3, c.gy));
+            ctx.fillStyle = css(mix(tone, [150, 160, 150], fog), 0.9);
+            ctx.beginPath();
+            ctx.moveTo(q.sx, q.sy - r * 1.5);
+            ctx.lineTo(q.sx - r * 0.72, q.sy);
+            ctx.lineTo(q.sx + r * 0.72, q.sy);
+            ctx.closePath(); ctx.fill();
+          }
+        }
         const cluster = hash2(Math.floor(c.gx / 3), Math.floor(c.gy / 3));
-        const n = Math.round((c.dist < 850 ? 4 : c.dist < 1300 ? 2 : 1) * (0.35 + cluster * 1.15));
+        const n = Math.round((c.dist < 850 ? 5 : c.dist < 1400 ? 3 : 1) * (0.45 + cluster * 1.1));
         for (let t = 0; t < n; t++) {
           const tx = c.cx + (hash2(c.gx * 7 + t, c.gy) - 0.5) * step;
           const ty = c.cy + (hash2(c.gx, c.gy * 7 + t) - 0.5) * step;
@@ -355,7 +377,7 @@ export class Renderer {
       const base = this.project(cam, it.x, it.y, terrainHeight(it.x, it.y));
       if (!base) continue;
       const seed = hash2(it.gx * 13, it.gy * 29);
-      const s = Math.max(2, 22 * base.f * (0.6 + it.heat * 0.45) * (0.8 + seed * 0.45));
+      const s = Math.min(34, Math.max(2, 17 * base.f * (0.6 + it.heat * 0.45) * (0.8 + seed * 0.45)));
       const lean = Math.sin(fire.windDir - cam.heading) * s * (1.1 + fire.wind * 0.15);
       // Smoke: overlapping irregular masses, each a cluster of offset lobes
       // with its own tone, rising and shearing downwind.
@@ -365,8 +387,8 @@ export class Renderer {
         const rise = (this.time * 0.14 + seed + k * 0.27) % 1;
         const px = base.sx + lean * (t + rise * 0.8) * 1.9 +
           Math.sin(this.time * 0.5 + seed * 9 + k * 2.1) * s * 0.3;
-        const py = base.sy - s * (1.2 + t * 2.6 + rise * 1.1);
-        const pr = s * (0.85 + t * 1.7) * density * (0.85 + hash2(k, it.gx) * 0.4);
+        const py = base.sy - s * (1.5 + t * 3.4 + rise * 1.3);
+        const pr = s * (1.25 + t * 2.5) * density * (0.85 + hash2(k, it.gx) * 0.4);
         const lobes = 3;
         for (let L = 0; L < lobes; L++) {
           const la = hash2(it.gx * 3 + L, it.gy + k * 7) * 6.28;
@@ -374,8 +396,8 @@ export class Renderer {
           const lr = pr * (0.42 + hash2(L, it.gy * 3 + k) * 0.34);
           const tone = 52 + hash2(L * 7, k + it.gx) * 66 + (k === 0 ? 26 : 0);
           const g = ctx.createRadialGradient(lx, ly - lr * 0.45, 1, lx, ly, lr);
-          g.addColorStop(0, `rgba(${tone + 30},${tone + 14},${tone + 10},${Math.min(0.78,(0.66 - t * 0.22) * density)})`);
-          g.addColorStop(0.6, `rgba(${tone},${tone - 4},${tone},${(0.42 - t * 0.17) * density})`);
+          g.addColorStop(0, `rgba(${tone + 30},${tone + 14},${tone + 10},${Math.min(0.9,(0.85 - t * 0.25) * density)})`);
+          g.addColorStop(0.6, `rgba(${tone},${tone - 4},${tone},${(0.58 - t * 0.2) * density})`);
           g.addColorStop(1, `rgba(${tone - 12},${tone - 14},${tone - 10},0)`);
           ctx.fillStyle = g;
           ctx.beginPath();
@@ -403,13 +425,13 @@ export class Renderer {
       ];
       for (const [col, k] of layers) {
         ctx.fillStyle = col;
-        const tongues = it.dist < 1800 ? 9 : 4;
+        const tongues = it.dist < 1800 ? 15 : 6;
         for (let tI = 0; tI < tongues; tI++) {
           const hs = hash2(it.gx * 7 + tI * 3, it.gy * 11 + tI);
           const off = (hs - 0.5) * s * 1.25 * k;
           const flick = 0.82 + Math.sin(this.time * (6.5 + hs * 5) + seed * 24 + tI * 2.7) * 0.24;
-          const hgt = s * (0.42 + hs * 0.58) * k * flick * (0.8 + it.heat * 0.3);
-          const wid = s * (0.3 + hs * 0.22) * (0.55 + k * 0.6);
+          const hgt = s * (0.4 + hs * 0.55) * k * flick * (0.8 + it.heat * 0.3);
+          const wid = s * (0.16 + hs * 0.14) * (0.55 + k * 0.6);
           const sway = Math.sin(this.time * 4.6 + tI * 3.1 + seed * 10) * s * 0.11 + lean * 0.14 * k;
           const bx = base.sx + off, by = base.sy + s * 0.04;
           ctx.beginPath();
@@ -551,9 +573,9 @@ export class Renderer {
     const { ctx } = this;
     const p = state.plane;
     ctx.save();
-    ctx.translate(W / 2, H * 0.56 + p.pitch * 20 - this.dropBlend * 122);
+    ctx.translate(W / 2, H * 0.58 + p.pitch * 20 - this.dropBlend * 122);
     ctx.rotate(-p.roll * 0.82);
-    ctx.scale(1.42, 1.42);
+    ctx.scale(1.08, 1.08);
     const IVORY = '#f4ecd8', IVORY_SH = '#c9b995', RED = '#c03924',
       RED_SH = '#8a2817', DARK = '#2e2b28';
     const agl = p.alt - terrainHeight(p.x, p.y);
@@ -697,9 +719,9 @@ export class Renderer {
       ctx.fillRect(ex + side * 9, -30, 4.6, 9);
       const propR = 33, py = -60;
       const pg = ctx.createRadialGradient(ex, py, 3, ex, py, propR);
-      pg.addColorStop(0, 'rgba(42,38,36,0.04)');
-      pg.addColorStop(0.8, 'rgba(42,38,36,0.15)');
-      pg.addColorStop(0.96, 'rgba(42,38,36,0.36)');
+      pg.addColorStop(0, 'rgba(42,38,36,0.02)');
+      pg.addColorStop(0.8, 'rgba(42,38,36,0.07)');
+      pg.addColorStop(0.96, 'rgba(42,38,36,0.2)');
       pg.addColorStop(1, 'rgba(42,38,36,0)');
       ctx.fillStyle = pg;
       ctx.beginPath(); ctx.ellipse(ex, py, propR, propR * 0.92, 0, 0, 7); ctx.fill();
@@ -744,23 +766,23 @@ export class Renderer {
     fin.addColorStop(0, RED_SH); fin.addColorStop(0.42, RED); fin.addColorStop(1, '#a93420');
     ctx.fillStyle = fin;
     ctx.beginPath();
-    ctx.moveTo(-7.5, 68);
-    ctx.bezierCurveTo(-8.5, 34, -6, 2, -2.5, -22);   // leading edge sweep
-    ctx.quadraticCurveTo(2, -30, 7.5, -26);          // rounded top
-    ctx.bezierCurveTo(10, 4, 9.5, 38, 8, 68);        // trailing edge / rudder
-    ctx.quadraticCurveTo(0, 73, -7.5, 68);
+    ctx.moveTo(-6.5, 68);
+    ctx.bezierCurveTo(-7, 44, -5, 24, -2, 8);        // leading edge sweep
+    ctx.quadraticCurveTo(2, 2, 6.5, 6);              // rounded top
+    ctx.bezierCurveTo(8.5, 28, 8, 48, 7, 68);        // trailing edge / rudder
+    ctx.quadraticCurveTo(0, 73, -6.5, 68);
     ctx.closePath(); ctx.fill();
     ctx.strokeStyle = 'rgba(70,20,12,0.55)'; ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.moveTo(5.6, -22); ctx.bezierCurveTo(7.4, 10, 7, 40, 5.8, 66);
+    ctx.beginPath(); ctx.moveTo(4.8, 10); ctx.bezierCurveTo(6.2, 30, 6, 48, 5, 66);
     ctx.stroke();                                    // rudder hinge
     ctx.fillStyle = IVORY;
     ctx.beginPath();
-    ctx.moveTo(-5.4, 22); ctx.quadraticCurveTo(1, 18.6, 8.2, 21);
-    ctx.lineTo(8.4, 30); ctx.quadraticCurveTo(1, 27.4, -5, 31);
+    ctx.moveTo(-4.8, 34); ctx.quadraticCurveTo(1, 31, 7, 33);
+    ctx.lineTo(7.2, 41); ctx.quadraticCurveTo(1, 38.6, -4.4, 42);
     ctx.closePath(); ctx.fill();
     ctx.fillStyle = '#fff6e2';
-    ctx.font = '800 9.5px system-ui, sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('FB-07', 2.4, 14);
+    ctx.font = '800 8px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('FB-07', 1.6, 27);
     // Navigation lights at the wingtips.
     ctx.fillStyle = '#ff5a4a'; ctx.beginPath(); ctx.arc(-154, -35, 3.2, 0, 7); ctx.fill();
     ctx.fillStyle = '#5aff8a'; ctx.beginPath(); ctx.arc(154, -35, 3.2, 0, 7); ctx.fill();
