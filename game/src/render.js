@@ -266,7 +266,7 @@ export class Renderer {
       else col = mix(mix([30, 78, 42], [70, 116, 52], hash2(c.gx, c.gy)), [104, 128, 66], clamp((h - 260) / 700, 0, 0.4));
       // Slope shading from the west sun + aerial perspective. Keep facet
       // contrast low: rolling forested hills, not a patchwork quilt.
-      const shade = 0.9 + clamp((terrainHeight(c.cx + 120, c.cy) - h) / 160, -0.14, 0.16);
+      const shade = 0.94 + clamp((terrainHeight(c.cx + 160, c.cy) - h) / 260, -0.09, 0.1);
       col = col.map(v => v * shade);
       const fog = clamp((c.dist - 1100) / 2600, 0, 0.58);
       col = mix(col, mix([168, 178, 170], [132, 104, 102], dusk), fog);
@@ -483,7 +483,10 @@ export class Renderer {
       const base = this.project(cam, it.x, it.y, terrainHeight(it.x, it.y));
       if (!base) continue;
       const seed = hash2(it.gx * 13, it.gy * 29);
-      const s = Math.min(34, Math.max(2, 17 * base.f * (0.6 + it.heat * 0.45) * (0.8 + seed * 0.45)));
+      // Visual flame size is tuned separately from simulation heat: the
+      // capped heat (for drop balance) must not shrink the fire's look.
+      const visualHeat = clamp(0.72 + it.heat * 0.42, 0.72, 1.5);
+      const s = Math.min(48, Math.max(2, 21 * base.f * visualHeat * (0.85 + seed * 0.5)));
       const lean = Math.sin(fire.windDir - cam.heading) * s * (1.1 + fire.wind * 0.15);
       // Smoke: overlapping irregular masses, each a cluster of offset lobes
       // with its own tone, rising and shearing downwind.
@@ -519,7 +522,7 @@ export class Renderer {
       }
       // Ground glow.
       const glow = ctx.createRadialGradient(base.sx, base.sy, 1, base.sx, base.sy, s * 1.15);
-      glow.addColorStop(0, 'rgba(255,150,50,0.5)');
+      glow.addColorStop(0, 'rgba(255,150,50,0.68)');
       glow.addColorStop(1, 'rgba(255,90,30,0)');
       ctx.fillStyle = glow;
       ctx.beginPath(); ctx.ellipse(base.sx, base.sy, s * 1.15, s * 0.3, 0, 0, 7); ctx.fill();
@@ -531,7 +534,7 @@ export class Renderer {
       ];
       ctx.save();
       ctx.shadowColor = 'rgba(255,120,36,0.85)';
-      ctx.shadowBlur = it.dist < 1500 ? Math.min(20, s * 0.45) : 0;
+      ctx.shadowBlur = it.dist < 1100 ? Math.min(12, s * 0.3) : 0;
       for (const [col, k] of layers) {
         ctx.fillStyle = col;
         const tongues = it.dist < 1800 ? 15 : 6;
@@ -539,7 +542,7 @@ export class Renderer {
           const hs = hash2(it.gx * 7 + tI * 3, it.gy * 11 + tI);
           const off = (hs - 0.5) * s * 1.25 * k;
           const flick = 0.82 + Math.sin(this.time * (6.5 + hs * 5) + seed * 24 + tI * 2.7) * 0.24;
-          const hgt = s * (0.4 + hs * 0.55) * k * flick * (0.8 + it.heat * 0.3);
+          const hgt = s * (0.55 + hs * 0.75) * k * flick * visualHeat;
           const wid = s * (0.16 + hs * 0.14) * (0.55 + k * 0.6);
           const sway = Math.sin(this.time * 5.4 + tI * 3.1 + seed * 10) * s * 0.22 +
             Math.sin(this.time * 11 + tI * 5.3) * s * 0.06 + lean * 0.2 * k;
@@ -746,8 +749,11 @@ export class Renderer {
     // Rear-above oblique: shear grows with bank so the flank, wing
     // thickness and nacelle depth stay visible instead of a flat
     // illustration simply rotating in the picture plane.
-    ctx.transform(1.08 * (1 - Math.abs(bank) * 0.12), bank * 0.14,
-      -bank * 0.24, 1.08, 0, 0);
+    // A constant rear-quarter bias keeps the view oblique even in level
+    // flight; bank deepens it instead of creating it from nothing.
+    const oblique = bank + (bank >= 0 ? 0.22 : -0.22);
+    ctx.transform(1.08 * (1 - Math.abs(bank) * 0.12), oblique * 0.13,
+      -oblique * 0.22, 1.1, 0, 0);
     const IVORY = '#f4ecd8', IVORY_SH = '#c9b995', RED = '#c03924',
       RED_SH = '#8a2817', DARK = '#2e2b28';
     const agl = p.alt - terrainHeight(p.x, p.y);

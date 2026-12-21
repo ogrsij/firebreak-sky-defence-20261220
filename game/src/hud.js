@@ -89,7 +89,8 @@ export function drawHud(ctx, state) {
   bar(ctx, W - 306, H - 64, 264, 16, dmg / 100, dmg > 45 ? RED : '#c9a86a',
     `DAMAGE ${dmg}%  E${Math.round(p.damage.engine)} W${Math.round(p.damage.wing)} G${Math.round(p.damage.gear)} T${Math.round(p.damage.tail)}`);
   text(ctx, p.scooping ? 'SCOOPING — hold her level' :
-    p.water >= 8 ? 'SPACE / CLICK — drop water' : 'Skim the lake low to scoop',
+    p.water >= 8 ? (state.touchMode ? 'DROP button — release water' : 'SPACE / CLICK — drop water')
+      : 'Skim the lake low to scoop',
     W - 174, H - 28, 13, p.scooping ? BLUE : '#cbbd9d', 'center', 700);
   // Centre warnings, kept clear of the aircraft.
   let wy = 118;
@@ -109,10 +110,10 @@ export function drawHud(ctx, state) {
   // submission screenshots stay clean.
   state.touchRects = [];
   if (state.touchMode) {
-    const btn = (id, x, y, label) => {
-      panel(ctx, x, y, 76, 56, 12);
-      text(ctx, label, x + 38, y + 36, 17, INK, 'center', 800);
-      state.touchRects.push({ id, x, y, w: 76, h: 56 });
+    const btn = (id, x, y, label, w = 76) => {
+      panel(ctx, x, y, w, 56, 12);
+      text(ctx, label, x + w / 2, y + 36, 17, INK, 'center', 800);
+      state.touchRects.push({ id, x, y, w, h: 56 });
     };
     btn('throttleUp', 24, 300, 'THR+');
     btn('throttleDown', 24, 368, 'THR-');
@@ -123,6 +124,11 @@ export function drawHud(ctx, state) {
     btn('drop', W - 112, 470, 'DROP');
     btn('view', W - 112, 402, 'VIEW');
     btn('pause', W - 112, 334, '❚❚');
+    btn('menu', W - 112, 266, 'MENU');
+    // After a real landing the END button finishes the mission, so touch
+    // players never need the Enter key.
+    if (p.onGround && p.speed < 6 && state.sortie && state.sortie.tookOff && state.sortie.landedAfter)
+      btn('end', W / 2 - 110, H - 240, 'END MISSION', 220);
   }
 }
 function bar(ctx, x, y, w, h, frac, col, label) {
@@ -261,9 +267,12 @@ export function drawMenu(ctx, state) {
   });
   text(ctx, `Credits ${state.career.credits} · Upgrades: tank ${state.career.upgrades.tank} · engine ${state.career.upgrades.engine} · armour ${state.career.upgrades.armour}  (keys 1/2/3 buy, R repair)`,
     W / 2, 604, 14.5, INK, 'center');
-  text(ctx, 'W/S throttle · arrows or mouse steer · SPACE / CLICK drop · C camera · P pause · M mute',
+  text(ctx, state.touchMode
+    ? 'THR+ / THR- throttle · ◀ ▶ ▲ ▼ steer · DROP release · VIEW camera · ❚❚ pause'
+    : 'W/S throttle · arrows or mouse steer · SPACE / CLICK drop · C camera · P pause · M mute',
     W / 2, 638, 14.5, '#cbbd9d', 'center');
-  text(ctx, 'Click a mission to brief it', W / 2, 676, 15, GOLD, 'center', 700);
+  text(ctx, state.touchMode ? 'Tap a mission to brief it' : 'Click a mission to brief it',
+    W / 2, 676, 15, GOLD, 'center', 700);
 }
 
 export function drawBrief(ctx, state) {
@@ -290,9 +299,10 @@ export function drawBrief(ctx, state) {
     state.briefRects.push({ x: 610, y, w: 560, h: 70, id: a.id });
   });
   panel(ctx, 610, 660 - 44, 560, 44);
-  text(ctx, 'ENTER / CLICK HERE — take off', 890, 660 - 15, 17, GREEN, 'center', 800);
+  text(ctx, state.touchMode ? 'TAP HERE — take off' : 'ENTER / CLICK HERE — take off',
+    890, 660 - 15, 17, GREEN, 'center', 800);
   state.briefRects.push({ x: 610, y: 616, w: 560, h: 44, id: '__fly' });
-  text(ctx, 'ESC back', 70, 692, 13, '#8a8272');
+  text(ctx, state.touchMode ? 'MENU button in flight returns here' : 'ESC back', 70, 692, 13, '#8a8272');
 }
 
 export function drawDebrief(ctx, state) {
@@ -345,5 +355,6 @@ export function drawDebrief(ctx, state) {
     text(ctx, `max alt ${Math.round(Math.max(...trace.map(t => t.alt)))} m`, 1114, 516, 12.5, '#cbbd9d', 'right');
   }
   text(ctx, r.advice, 70, 676, 15.5, BLUE);
-  text(ctx, 'ENTER — back to missions', W - 70, 676, 15, GOLD, 'right', 700);
+  text(ctx, state.touchMode ? 'Tap — back to missions' : 'ENTER — back to missions',
+    W - 70, 676, 15, GOLD, 'right', 700);
 }

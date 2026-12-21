@@ -202,16 +202,27 @@ function canvasPos(e) {
   const t = e.touches ? e.touches[0] : e;
   return { x: (t.clientX - r.left) / r.width * W, y: (t.clientY - r.top) / r.height * H };
 }
+let touchButtonPress = false;   // a press that began on a touch button
 canvas.addEventListener('pointerdown', e => {
   ensureAudio();
   if (e.pointerType === 'touch') state.touchMode = true;
+  touchButtonPress = false;
   const pos = canvasPos(e);
   if (state.screen === 'play' && state.touchMode) {
     const hit = state.touchRects.find(r => pos.x > r.x && pos.x < r.x + r.w && pos.y > r.y && pos.y < r.y + r.h);
     if (hit) {
+      // Button presses are fully separate from the tap-to-drop gesture:
+      // only DROP releases water, every other button must never do so.
+      touchButtonPress = true;
       if (hit.id === 'drop') dropWater();
       else if (hit.id === 'view') state.view = state.view === 'chase' ? 'cockpit' : 'chase';
       else if (hit.id === 'pause') { state.paused = !state.paused; if (audio && state.paused) audio.gain.gain.value = 0; }
+      else if (hit.id === 'end') {
+        if (state.plane.onGround && state.plane.speed < 6 &&
+            state.sortie && state.sortie.tookOff && state.sortie.landedAfter)
+          finishMission('You brought her home.');
+      }
+      else if (hit.id === 'menu') { state.screen = 'menu'; state.paused = false; if (audio) audio.gain.gain.value = 0; }
       else state.touchInput[hit.id] = true;
       return;
     }
@@ -235,16 +246,17 @@ let pressAt = null;
 canvas.addEventListener('pointerdown', e => {
   // Only a press that BEGINS in play can become a drop click; the brief
   // screen's FLY click must not leak through and erase the takeoff hint.
-  pressAt = state.screen === 'play' ? { ...canvasPos(e), t: performance.now() } : null;
+  pressAt = state.screen === 'play' && !touchButtonPress
+    ? { ...canvasPos(e), t: performance.now() } : null;
 });
 addEventListener('pointerup', e => {
   state.touchInput = {};
-  if (pressAt && state.screen === 'play' && performance.now() > state.dropSuppressUntil) {
+  if (pressAt && !touchButtonPress && state.screen === 'play' && performance.now() > state.dropSuppressUntil) {
     const pos = canvasPos(e);
     if (Math.hypot(pos.x - pressAt.x, pos.y - pressAt.y) < 9 && performance.now() - pressAt.t < 450)
       dropWater();
   }
-  pressAt = null; mouseSteer = null;
+  pressAt = null; mouseSteer = null; touchButtonPress = false;
 });
 
 function dropWater() {
@@ -379,13 +391,15 @@ function frame(now) {
     if (state.paused) {
       ctx.fillStyle = 'rgba(10,14,18,0.55)'; ctx.fillRect(0, 0, W, H);
       ctx.fillStyle = '#ffe9bd'; ctx.font = '800 44px system-ui, sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText('PAUSED — P to resume', W / 2, H / 2);
+      ctx.fillText(state.touchMode ? 'PAUSED — tap ❚❚ to resume' : 'PAUSED — P to resume', W / 2, H / 2);
     }
     if (state.plane.onGround && state.plane.speed < 4 && state.timeLeft > state.mission.time - 8) {
       ctx.fillStyle = 'rgba(14,18,24,0.78)';
       ctx.beginPath(); ctx.roundRect(W / 2 - 330, H - 238, 660, 54, 10); ctx.fill();
       ctx.fillStyle = '#ffe9bd'; ctx.font = '700 19px system-ui, sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText('Hold W for full throttle · pull ↑ at 150 km/h · C cockpit · SPACE drop', W / 2, H - 204);
+      ctx.fillText(state.touchMode
+        ? 'Hold THR+ for full throttle · tap ▲ at 150 km/h · VIEW cockpit · DROP releases water'
+        : 'Hold W for full throttle · pull ↑ at 150 km/h · C cockpit · SPACE drop', W / 2, H - 204);
     }
   }
   requestAnimationFrame(frame);
