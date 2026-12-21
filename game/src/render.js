@@ -19,21 +19,42 @@ export class Renderer {
   // Camera sits behind/above the aircraft (chase) or at the pilot's eyes.
   // Heading, roll and pitch lag the airframe slightly, giving the shot
   // inertia; speed widens the focal length for a gentle FOV rush.
-  project(cam, x, y, z) {
+  projectRaw(cam, x, y, z) {
     const dx = x - cam.x, dy = y - cam.y, dz = z - cam.alt;
-    const fwd = dx * Math.sin(cam.heading) + dy * Math.cos(cam.heading);
-    const rx = dx * Math.cos(cam.heading) - dy * Math.sin(cam.heading);
-    if (fwd < 18) return null;
-    const f = cam.focal / fwd;
+    return {
+      fwd: dx * Math.sin(cam.heading) + dy * Math.cos(cam.heading),
+      right: dx * Math.cos(cam.heading) - dy * Math.sin(cam.heading), dz,
+    };
+  }
+  projectCam(cam, q) {
+    if (q.fwd < 18) return null;
+    const f = cam.focal / q.fwd;
     const horizon = H * 0.46 + cam.pitch * 520;
-    let sx = W / 2 + rx * f, sy = horizon - dz * f;
-    // Roll the whole world a fraction of the bank: the horizon tilts in a
-    // turn (more in cockpit, restrained in chase to avoid sickness).
+    let sx = W / 2 + q.right * f, sy = horizon - q.dz * f;
     const tilt = -cam.roll * (cam.cockpit ? 0.72 : 0.34);
     const cx = sx - W / 2, cy = sy - H * 0.46;
     sx = W / 2 + cx * Math.cos(tilt) - cy * Math.sin(tilt);
     sy = H * 0.46 + cx * Math.sin(tilt) + cy * Math.cos(tilt);
-    return { sx, sy, f, fwd, right: rx };
+    return { sx, sy, f, fwd: q.fwd, right: q.right };
+  }
+  project(cam, x, y, z) { return this.projectCam(cam, this.projectRaw(cam, x, y, z)); }
+  // Sutherland–Hodgman clip against the near plane in camera space.
+  // Discarding a whole terrain quad when one corner passes behind the
+  // camera punched black/white holes in the mesh (v5 scoop/cover shots).
+  clipNear(cam, worldPts) {
+    let poly = worldPts.map(([x, y, z]) => this.projectRaw(cam, x, y, z));
+    const out = [];
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length];
+      const aIn = a.fwd >= 18, bIn = b.fwd >= 18;
+      if (aIn) out.push(a);
+      if (aIn !== bIn) {
+        const t = (18 - a.fwd) / (b.fwd - a.fwd);
+        out.push({ fwd: 18, right: a.right + (b.right - a.right) * t,
+                   dz: a.dz + (b.dz - a.dz) * t });
+      }
+    }
+    return out.map(q => this.projectCam(cam, q)).filter(Boolean);
   }
   drawScene(state) {
     const { ctx } = this;
@@ -105,7 +126,7 @@ export class Renderer {
     g.addColorStop(0.68, css(mix([222, 190, 152], [164, 102, 92], dusk)));
     g.addColorStop(0.9, css(mix([250, 206, 140], [238, 128, 72], dusk)));
     g.addColorStop(1, css(mix([252, 220, 168], [244, 150, 88], dusk)));
-    ctx.fillStyle = g; ctx.fillRect(0, 0, W, horizon + 90);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
     // Low sun to the west; its bearing moves across the sky as you turn.
     const sunBearing = -Math.PI / 2;
     let rel = sunBearing - cam.heading;
@@ -178,7 +199,16 @@ export class Renderer {
   }
   terrain(cam, state) {
     const { ctx } = this;
-    const step = 128, range = 2450;
+    // Ground base under the whole frame first: any mesh gap reads as
+    // hazy valley floor, never black void or bare sky below the horizon.
+    const horizon = H * 0.46 + cam.pitch * 520;
+    const base = ctx.createLinearGradient(0, horizon - 60, 0, H);
+    const duskB = state.mission.dusk;
+    base.addColorStop(0, css(mix([96, 124, 112], [92, 78, 88], duskB)));
+    base.addColorStop(0.35, css(mix([52, 96, 62], [54, 66, 62], duskB)));
+    base.addColorStop(1, css(mix([30, 72, 44], [30, 48, 42], duskB)));
+    ctx.fillStyle = base; ctx.fillRect(0, Math.max(0, horizon - 60), W, H);
+    const step = 128, range = 1950;
     const cells = [];
     const gx0 = Math.floor((cam.x - range) / step), gx1 = Math.floor((cam.x + range) / step);
     const gy0 = Math.floor((cam.y - range) / step), gy1 = Math.floor((cam.y + range) / step);
@@ -187,9 +217,10 @@ export class Renderer {
       const cx = x + step / 2, cy = y + step / 2;
       const dist = Math.hypot(cx - cam.x, cy - cam.y);
       if (dist > range) continue;
-      const pts = [[x, y], [x + step, y], [x + step, y + step], [x, y + step]]
-        .map(([px, py]) => this.project(cam, px, py, terrainHeight(px, py)));
-      if (pts.some(q => !q)) continue;
+      const pts = this.clipNear(cam,
+        [[x, y], [x + step, y], [x + step, y + step], [x, y + step]]
+          .map(([px, py]) => [px, py, terrainHeight(px, py)]));
+      if (pts.length < 3) continue;
       cells.push({ pts, cx, cy, dist, gx, gy });
     }
     cells.sort((a, b) => b.dist - a.dist);
@@ -204,8 +235,8 @@ export class Renderer {
       else if (kind === 'runway') col = [88, 84, 80];
       else if (fs === 2) col = [38, 34, 32];                       // burned black
       else if (fs === 3) col = [52, 84, 62];                       // soaked dark green
-      else if (kind === 'rock') col = [128, 112, 104];
-      else if (kind === 'alpine') col = mix([150, 158, 150], [226, 232, 240], clamp((h - 500) / 260, 0, 1));
+      else if (kind === 'rock') col = [104, 96, 92];
+      else if (kind === 'alpine') col = mix([104, 122, 104], [168, 178, 182], clamp((h - 500) / 320, 0, 1));
       else if (kind === 'settled') col = [150, 138, 96];
       else col = mix(mix([30, 78, 42], [70, 116, 52], hash2(c.gx, c.gy)), [104, 128, 66], clamp((h - 260) / 700, 0, 0.4));
       // Slope shading from the west sun + aerial perspective. Keep facet
@@ -217,7 +248,7 @@ export class Renderer {
       ctx.fillStyle = css(col);
       ctx.beginPath();
       ctx.moveTo(c.pts[0].sx, c.pts[0].sy);
-      for (let i = 1; i < 4; i++) ctx.lineTo(c.pts[i].sx, c.pts[i].sy);
+      for (let i = 1; i < c.pts.length; i++) ctx.lineTo(c.pts[i].sx, c.pts[i].sy);
       ctx.closePath(); ctx.fill();
       ctx.strokeStyle = css(col); ctx.lineWidth = 1.6; ctx.stroke();  // hide facet seams
       if (kind === 'water' && c.dist < 2200) {                     // ripples + sun glitter
@@ -234,11 +265,11 @@ export class Renderer {
       }
       // Varied pines on near forest; charred trunks where burned, dark wet
       // canopy where soaked. Three silhouettes, trunks and layered crowns.
-      if ((kind === 'forest' || fs === 2) && c.dist < 2100) {
+      if ((kind === 'forest' || fs === 2) && c.dist < 1650) {
         // Canopy texture first: many small crowns so the valley reads as
         // continuous forest at screenshot size, then hero pines on top.
         if (fs !== 2) {
-          const dots = c.dist < 900 ? 9 : c.dist < 1500 ? 5 : 3;
+          const dots = c.dist < 900 ? 7 : c.dist < 1400 ? 4 : 2;
           for (let dI = 0; dI < dots; dI++) {
             const dx = c.cx + (hash2(c.gx * 13 + dI, c.gy * 7) - 0.5) * step;
             const dy = c.cy + (hash2(c.gx * 5, c.gy * 13 + dI) - 0.5) * step;
@@ -465,6 +496,9 @@ export class Renderer {
         ['rgba(178,40,14,0.88)', 1.0], ['rgba(232,92,20,0.92)', 0.74],
         ['rgba(255,164,52,0.95)', 0.5], ['rgba(255,224,150,0.96)', 0.27],
       ];
+      ctx.save();
+      ctx.shadowColor = 'rgba(255,120,36,0.85)';
+      ctx.shadowBlur = it.dist < 1500 ? Math.min(20, s * 0.45) : 0;
       for (const [col, k] of layers) {
         ctx.fillStyle = col;
         const tongues = it.dist < 1800 ? 15 : 6;
@@ -474,7 +508,8 @@ export class Renderer {
           const flick = 0.82 + Math.sin(this.time * (6.5 + hs * 5) + seed * 24 + tI * 2.7) * 0.24;
           const hgt = s * (0.4 + hs * 0.55) * k * flick * (0.8 + it.heat * 0.3);
           const wid = s * (0.16 + hs * 0.14) * (0.55 + k * 0.6);
-          const sway = Math.sin(this.time * 4.6 + tI * 3.1 + seed * 10) * s * 0.11 + lean * 0.14 * k;
+          const sway = Math.sin(this.time * 5.4 + tI * 3.1 + seed * 10) * s * 0.22 +
+            Math.sin(this.time * 11 + tI * 5.3) * s * 0.06 + lean * 0.2 * k;
           const bx = base.sx + off, by = base.sy + s * 0.04;
           ctx.beginPath();
           ctx.moveTo(bx - wid, by);
@@ -486,9 +521,10 @@ export class Renderer {
           ctx.closePath(); ctx.fill();
         }
       }
-      if (it.dist < 1400) {                                  // embers
-        ctx.fillStyle = 'rgba(255,186,92,0.92)';
-        for (let e = 0; e < 4; e++) {
+      ctx.restore();
+      if (it.dist < 1600) {                                  // embers
+        ctx.fillStyle = 'rgba(255,196,102,0.95)';
+        for (let e = 0; e < 9; e++) {
           const ph = (this.time * (0.45 + e * 0.16) + seed + e * 0.29) % 1;
           ctx.beginPath();
           ctx.arc(base.sx + lean * ph * 1.7 + Math.sin(ph * 11 + e * 2) * s * 0.24,
@@ -502,13 +538,30 @@ export class Renderer {
     const { ctx } = this;
     const p = state.plane;
     if (p.scooping) {                                        // V-wake + foam
-      for (let i = 1; i <= 8; i++) {
+      // Sun glitter path and the airframe's broken reflection on the lake.
+      const refl = ctx.createLinearGradient(0, H * 0.52, 0, H * 0.92);
+      refl.addColorStop(0, 'rgba(255,214,160,0.20)');
+      refl.addColorStop(1, 'rgba(255,214,160,0)');
+      ctx.fillStyle = refl;
+      ctx.beginPath();
+      ctx.moveTo(W / 2 - 46, H * 0.54); ctx.lineTo(W / 2 + 46, H * 0.54);
+      ctx.lineTo(W / 2 + 190, H * 0.94); ctx.lineTo(W / 2 - 190, H * 0.94);
+      ctx.closePath(); ctx.fill();
+      for (let i = 0; i < 34; i++) {
+        const ry = H * 0.56 + hash2(i, Math.floor(this.time * 6)) * H * 0.34;
+        const rw = 18 + (ry / H) * 150;
+        ctx.strokeStyle = i % 4 ? 'rgba(240,252,255,0.4)' : 'rgba(192,64,40,0.34)';
+        ctx.lineWidth = 2 + hash2(i, 3) * 3;
+        const rx = W / 2 + (hash2(i * 7, 2) - 0.5) * rw * 1.5;
+        ctx.beginPath(); ctx.moveTo(rx - rw * 0.32, ry); ctx.lineTo(rx + rw * 0.32, ry); ctx.stroke();
+      }
+      for (let i = 1; i <= 10; i++) {
         const bx = p.x - Math.sin(p.heading) * i * 48;
         const by = p.y - Math.cos(p.heading) * i * 48;
         const q = this.project(cam, bx, by, terrainHeight(bx, by) + 3);
         if (!q) continue;
         const wdt = i * 30 * q.f;
-        ctx.strokeStyle = `rgba(232,250,255,${0.66 - i * 0.07})`;
+        ctx.strokeStyle = `rgba(232,250,255,${Math.max(0.08, 0.72 - i * 0.065)})`;
         ctx.lineWidth = Math.max(1.2, 5 * q.f);
         ctx.beginPath();
         ctx.moveTo(q.sx - wdt, q.sy + i * 2.4 * q.f);
@@ -534,9 +587,9 @@ export class Renderer {
       const top = { sx: W / 2, sy: H * 0.56 - this.dropBlend * 122 + 44 };
       const botW = Math.min(118, Math.max(22, 84 * head.f * (0.55 + w.amount / 120)));
       const topW = botW * 0.18;
-      for (const [scale, col] of [[1, 'rgba(126,196,238,0.26)'],
-                                  [0.66, 'rgba(178,226,250,0.36)'],
-                                  [0.36, 'rgba(236,252,255,0.5)']]) {
+      for (const [scale, col] of [[1, 'rgba(126,196,238,0.10)'],
+                                  [0.66, 'rgba(178,226,250,0.14)'],
+                                  [0.36, 'rgba(236,252,255,0.18)']]) {
         ctx.fillStyle = col;
         ctx.beginPath();
         ctx.moveTo(top.sx - topW * scale, top.sy);
@@ -563,8 +616,36 @@ export class Renderer {
           head.sx + i * botW * 0.27, head.sy);
         ctx.stroke();
       }
+      // Individual streams, spray and mist: the drop is an aggregate of
+      // falling water, not a uniform translucent fan.
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 90; i++) {
+        const t0 = hash2(i * 7, w.seed * 3);
+        const spread = (hash2(w.seed, i * 11) - 0.5) * 2;
+        const x0 = top.sx + (head.sx - top.sx) * t0 + spread * (topW + (botW - topW) * t0);
+        const y0 = top.sy + (head.sy - top.sy) * t0;
+        const len = 14 + hash2(i, 5) * 42;
+        ctx.strokeStyle = `rgba(${i % 3 ? '214,242,255' : '150,208,244'},${0.35 + hash2(i, 9) * 0.5})`;
+        ctx.lineWidth = 1 + hash2(i * 3, 4) * 2.6;
+        ctx.beginPath(); ctx.moveTo(x0, y0);
+        ctx.quadraticCurveTo(x0 + spread * 7, y0 + len * 0.55,
+          x0 + spread * 13, y0 + len);
+        ctx.stroke();
+      }
+      for (let i = 0; i < 26; i++) {                          // mist puffs
+        const t = 0.35 + hash2(i * 13, w.seed) * 0.65;
+        const mx = top.sx + (head.sx - top.sx) * t +
+          (hash2(w.seed * 7, i) - 0.5) * 2.3 * botW * t;
+        const my = top.sy + (head.sy - top.sy) * t;
+        const mr = 9 + hash2(i, 21) * 26;
+        const mg = ctx.createRadialGradient(mx, my, 1, mx, my, mr);
+        mg.addColorStop(0, 'rgba(240,252,255,0.34)');
+        mg.addColorStop(1, 'rgba(240,252,255,0)');
+        ctx.fillStyle = mg;
+        ctx.beginPath(); ctx.ellipse(mx, my, mr * 1.3, mr * 0.72, 0, 0, 7); ctx.fill();
+      }
       ctx.fillStyle = 'rgba(244,253,255,0.9)';
-      for (let i = 0; i < 46; i++) {
+      for (let i = 0; i < 90; i++) {
         const t = hash2(i, w.seed);
         const ex = top.sx + (head.sx - top.sx) * t +
           (hash2(w.seed, i) - 0.5) * 2 * (topW + (botW - topW) * t);
@@ -638,6 +719,27 @@ export class Renderer {
       ctx.fillStyle = `rgba(16,20,18,${0.3 * (1 - agl / 300)})`;
       ctx.beginPath(); ctx.ellipse(10, 96 + agl * 0.1, 118, 13, 0, 0, 7); ctx.fill();
     }
+    // Wing underside + fuselage flank: offset copies in shadow tone give
+    // thickness and a visible side wall, so banking reads as a solid
+    // airframe seen from rear-above, not a flat illustration rotating.
+    const flank = clamp(bank, -1, 1);
+    ctx.fillStyle = 'rgba(84,66,48,0.85)';
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(side * 10, -24 + Math.abs(flank) * 5);
+      ctx.lineTo(side * 148, -38 + Math.abs(flank) * 5);
+      ctx.lineTo(side * 148, -26);
+      ctx.lineTo(side * 12, 2);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.fillStyle = flank >= 0 ? 'rgba(122,96,64,0.9)' : 'rgba(150,124,88,0.9)';
+    ctx.beginPath();
+    const fx0 = flank >= 0 ? 14 : -14;
+    ctx.moveTo(fx0, -78);
+    ctx.bezierCurveTo(fx0 + flank * 10, -40, fx0 + flank * 11, 0, fx0 * 0.45 + flank * 5, 62);
+    ctx.lineTo(fx0 * 0.45, 62);
+    ctx.bezierCurveTo(fx0 * 0.8, 0, fx0 * 0.85, -40, fx0 * 0.7, -74);
+    ctx.closePath(); ctx.fill();
     // ---- tailplane (nearest, widest chord) with red tips
     for (const side of [-1, 1]) {
       const g = ctx.createLinearGradient(0, 52, 0, 78);
@@ -728,6 +830,19 @@ export class Renderer {
     ctx.closePath(); ctx.fill();
     ctx.fillStyle = 'rgba(90,74,52,0.4)';
     ctx.fillRect(-16.5, 8, 33, 4.5);                 // the step
+    // Metallic sun streak along the spine and wing roots.
+    const streak = ctx.createLinearGradient(-8, -90, 8, 60);
+    streak.addColorStop(0, 'rgba(255,236,196,0)');
+    streak.addColorStop(0.45, 'rgba(255,240,210,0.75)');
+    streak.addColorStop(1, 'rgba(255,236,196,0)');
+    ctx.fillStyle = streak;
+    ctx.beginPath();
+    ctx.moveTo(-2.2, -94); ctx.lineTo(1.4, -94); ctx.lineTo(3.4, 54); ctx.lineTo(-0.6, 54);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,240,210,0.5)'; ctx.lineWidth = 2.4;
+    for (const side of [-1, 1]) {
+      ctx.beginPath(); ctx.moveTo(side * 16, -29); ctx.lineTo(side * 112, -41); ctx.stroke();
+    }
     // Cockpit glass ahead of the wing, framed, with glint.
     const glass = ctx.createLinearGradient(-13, -84, 13, -58);
     glass.addColorStop(0, '#8fc0d8'); glass.addColorStop(0.5, '#33566c');
