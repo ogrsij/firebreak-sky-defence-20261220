@@ -73,14 +73,22 @@ export function drawHud(ctx, state) {
   text(ctx, `WIND ${windComp.name} ${m.wind} m/s`, W - 128, 42, 15, BLUE, 'center', 800);
   text(ctx, 'fire runs downwind', W - 128, 64, 11.5, '#cbbd9d', 'center');
   const cockpit = state.view === 'cockpit';
-  // Gauges bottom-left (chase view; cockpit has panel dials).
-  if (!cockpit) { panel(ctx, 18, H - 150, 386, 132);
+  const portraitTouch = state.touchMode && state.portrait;
+  // Gauges bottom-left (chase view; cockpit has panel dials). In
+  // portrait the bottom band belongs to thumb-sized buttons, so the
+  // instrument panels give way to one compact strip under the mission.
+  if (portraitTouch) {
+    panel(ctx, 18, 112, 348, 54);
+    text(ctx, `SPD ${Math.round(p.speed * 3.6)}  AGL ${agl}  WATER ${Math.round(p.water / p.tankCap * 100)}%  DMG ${p.damageTotal()}%`,
+      34, 147, 19, INK, 'left', 800);
+  }
+  if (!cockpit && !portraitTouch) { panel(ctx, 18, H - 150, 386, 132);
   gauge(ctx, 84, H - 92, 42, p.speed * 3.6 / 300, 'SPD km/h', String(Math.round(p.speed * 3.6)), INK);
   gauge(ctx, 190, H - 92, 42, agl / 900, 'ALT m', String(agl), GOLD);
   gauge(ctx, 296, H - 92, 42, clamp((p.vs + 12) / 24, 0, 1), 'V/S m/s', p.vs.toFixed(1),
     p.vs < -6 ? RED : GREEN); }
   // Tank, fuel, damage bottom-right.
-  panel(ctx, W - 330, H - 150, 312, 132);
+  if (!portraitTouch) { panel(ctx, W - 330, H - 150, 312, 132);
   bar(ctx, W - 306, H - 122, 264, 20, p.water / p.tankCap, BLUE,
     `WATER ${Math.round(p.water / p.tankCap * 100)}%`);
   bar(ctx, W - 306, H - 92, 264, 16, p.fuel / 100, p.fuel < 22 ? RED : GOLD,
@@ -91,7 +99,7 @@ export function drawHud(ctx, state) {
   text(ctx, p.scooping ? 'SCOOPING — hold her level' :
     p.water >= 8 ? (state.touchMode ? 'DROP button — release water' : 'SPACE / CLICK — drop water')
       : 'Skim the lake low to scoop',
-    W - 174, H - 28, 13, p.scooping ? BLUE : '#cbbd9d', 'center', 700);
+    W - 174, H - 28, 13, p.scooping ? BLUE : '#cbbd9d', 'center', 700); }
   // Centre warnings, kept clear of the aircraft.
   let wy = 118;
   const warn = (s, col) => {
@@ -115,21 +123,37 @@ export function drawHud(ctx, state) {
     // strip (ends y=102) and the gauges (start y=570); the right stack
     // starts below the fire map (ends y=312) and stops above the tank
     // panel (starts y=570). Gaps between neighbours are >= 8 px.
-    const btn = (id, x, y, label, w = 76) => {
-      panel(ctx, x, y, w, 52, 12);
-      text(ctx, label, x + w / 2, y + 34, 17, INK, 'center', 800);
-      state.touchRects.push({ id, x, y, w, h: 52 });
+    const btn = (id, x, y, label, w = 76, h = 52, fs = 17) => {
+      panel(ctx, x, y, w, h, 12);
+      text(ctx, label, x + w / 2, y + h / 2 + fs * 0.36, fs, INK, 'center', 800);
+      state.touchRects.push({ id, x, y, w, h });
     };
-    btn('throttleUp', 16, 118, 'THR+');
-    btn('throttleDown', 16, 178, 'THR-');
-    btn('up', 100, 318, '▲');
-    btn('left', 16, 378, '◀');
-    btn('right', 184, 378, '▶');
-    btn('down', 100, 438, '▼');
-    btn('menu', W - 100, 320, 'MENU');
-    btn('pause', W - 100, 380, '❚❚');
-    btn('view', W - 100, 440, 'VIEW');
-    btn('drop', W - 100, 500, 'DROP');
+    if (portraitTouch) {
+      // Thumb-sized in real pixels: 170x118 canvas px at the ~0.3
+      // portrait scale is roughly 52x36 px on a 390 px phone, with
+      // 34 px labels reading at ~10 px. Bottom band is button-only.
+      btn('menu', 386, 112, 'MENU', 170, 86, 30);
+      btn('pause', 572, 112, '❚❚', 120, 86, 30);
+      btn('view', 708, 112, 'VIEW', 170, 86, 30);
+      btn('throttleUp', 16, 392, 'THR+', 190, 118, 36);
+      btn('throttleDown', 16, 526, 'THR-', 190, 118, 36);
+      btn('up', 500, 392, '▲', 170, 118, 40);
+      btn('left', 314, 526, '◀', 170, 118, 40);
+      btn('down', 500, 526, '▼', 170, 118, 40);
+      btn('right', 686, 526, '▶', 170, 118, 40);
+      btn('drop', 1040, 392, 'DROP', 224, 252, 44);
+    } else {
+      btn('throttleUp', 16, 118, 'THR+');
+      btn('throttleDown', 16, 178, 'THR-');
+      btn('up', 100, 318, '▲');
+      btn('left', 16, 378, '◀');
+      btn('right', 184, 378, '▶');
+      btn('down', 100, 438, '▼');
+      btn('menu', W - 100, 320, 'MENU');
+      btn('pause', W - 100, 380, '❚❚');
+      btn('view', W - 100, 440, 'VIEW');
+      btn('drop', W - 100, 500, 'DROP');
+    }
     // After a real landing the END button finishes the mission, so touch
     // players never need the Enter key.
     if (p.onGround && p.speed < 6 && state.sortie && state.sortie.tookOff && state.sortie.landedAfter)

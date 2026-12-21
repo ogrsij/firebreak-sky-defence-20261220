@@ -93,7 +93,7 @@ function startMission() {
   state.fireTimer = 0; state.traceTimer = 0; state.paused = false;
   state.screen = 'play';
   updateObjective();
-  say('Throttle up with W — rotate at 150 km/h', 5);
+  say(state.touchMode ? 'Hold THR+ — tap ▲ at 150 km/h' : 'Throttle up with W — rotate at 150 km/h', 5);
   ensureAudio();
 }
 function updateObjective() {
@@ -202,18 +202,28 @@ function canvasPos(e) {
   const t = e.touches ? e.touches[0] : e;
   return { x: (t.clientX - r.left) / r.width * W, y: (t.clientY - r.top) / r.height * H };
 }
-let touchButtonPress = false;   // a press that began on a touch button
+// Every active pointer is tracked by pointerId. Releasing one finger
+// must never clear another finger's held button (v9 simultaneous-touch
+// bug), and pointercancel is handled exactly like pointerup.
+const activePointers = new Map();   // pointerId -> {button, press, steer}
+function refreshTouchInput() {
+  const held = {};
+  for (const rec of activePointers.values())
+    if (rec.button) held[rec.button] = true;
+  state.touchInput = held;
+}
 canvas.addEventListener('pointerdown', e => {
   ensureAudio();
   if (e.pointerType === 'touch') state.touchMode = true;
-  touchButtonPress = false;
   const pos = canvasPos(e);
+  const rec = { button: null, press: null, steer: false };
+  activePointers.set(e.pointerId, rec);
   if (state.screen === 'play' && state.touchMode) {
     const hit = state.touchRects.find(r => pos.x > r.x && pos.x < r.x + r.w && pos.y > r.y && pos.y < r.y + r.h);
     if (hit) {
       // Button presses are fully separate from the tap-to-drop gesture:
       // only DROP releases water, every other button must never do so.
-      touchButtonPress = true;
+      rec.button = hit.id;
       if (hit.id === 'drop') dropWater();
       else if (hit.id === 'view') state.view = state.view === 'chase' ? 'cockpit' : 'chase';
       else if (hit.id === 'pause') { state.paused = !state.paused; if (audio && state.paused) audio.gain.gain.value = 0; }
@@ -223,7 +233,7 @@ canvas.addEventListener('pointerdown', e => {
           finishMission('You brought her home.');
       }
       else if (hit.id === 'menu') { state.screen = 'menu'; state.paused = false; if (audio) audio.gain.gain.value = 0; }
-      else state.touchInput[hit.id] = true;
+      refreshTouchInput();
       return;
     }
   }
@@ -234,30 +244,37 @@ canvas.addEventListener('pointerdown', e => {
     const hit = state.briefRects.find(r => pos.x > r.x && pos.x < r.x + r.w && pos.y > r.y && pos.y < r.y + r.h);
     if (hit) { if (hit.id === '__fly') startMission(); else state.priority = hit.id; }
   } else if (state.screen === 'play') {
+    // Only a press that BEGINS in play can become a drop click; the brief
+    // screen's FLY click must not leak through and erase the takeoff hint.
+    rec.steer = true; rec.press = { ...pos, t: performance.now() };
     mouseSteer = pos;
   } else if (state.screen === 'debrief') {
     state.screen = 'menu';
   }
 });
-canvas.addEventListener('pointermove', e => { if (mouseSteer) mouseSteer = canvasPos(e); });
+canvas.addEventListener('pointermove', e => {
+  const rec = activePointers.get(e.pointerId);
+  if (rec && rec.steer) mouseSteer = canvasPos(e);
+});
 // A short click/tap (little movement) drops water, matching the SPACE /
 // CLICK prompt; press-and-drag steers instead.
-let pressAt = null;
-canvas.addEventListener('pointerdown', e => {
-  // Only a press that BEGINS in play can become a drop click; the brief
-  // screen's FLY click must not leak through and erase the takeoff hint.
-  pressAt = state.screen === 'play' && !touchButtonPress
-    ? { ...canvasPos(e), t: performance.now() } : null;
-});
-addEventListener('pointerup', e => {
-  state.touchInput = {};
-  if (pressAt && !touchButtonPress && state.screen === 'play' && performance.now() > state.dropSuppressUntil) {
+function releasePointer(e, cancelled) {
+  const rec = activePointers.get(e.pointerId);
+  if (!rec) return;
+  activePointers.delete(e.pointerId);
+  refreshTouchInput();   // other fingers keep holding their buttons
+  if (!cancelled && rec.press && !rec.button && state.screen === 'play' &&
+      performance.now() > state.dropSuppressUntil) {
     const pos = canvasPos(e);
-    if (Math.hypot(pos.x - pressAt.x, pos.y - pressAt.y) < 9 && performance.now() - pressAt.t < 450)
+    if (Math.hypot(pos.x - rec.press.x, pos.y - rec.press.y) < 9 &&
+        performance.now() - rec.press.t < 450)
       dropWater();
   }
-  pressAt = null; mouseSteer = null; touchButtonPress = false;
-});
+  if (rec.steer && ![...activePointers.values()].some(r => r.steer))
+    mouseSteer = null;
+}
+addEventListener('pointerup', e => releasePointer(e, false));
+addEventListener('pointercancel', e => releasePointer(e, true));
 
 function dropWater() {
   if (state.screen !== 'play' || state.paused) return;
@@ -356,7 +373,7 @@ function step(dt) {
     }
   }
   state.parcels = state.parcels.filter(w => !w.done);
-  state.splashes = state.splashes.filter(s => state.time - s.t < 2.6);
+  state.splashes = state.splashes.filter(s => state.time - s.t < 3.6);
   // Fire spreads twice a second.
   state.fireTimer += dt;
   while (state.fireTimer > 0.5) { state.fireTimer -= 0.5; state.fire.tick(rand); }
@@ -380,6 +397,10 @@ function step(dt) {
 // ---- frame -----------------------------------------------------------------
 let last = performance.now();
 function frame(now) {
+  // Portrait phones get their own large-button layout, not a shrunk
+  // landscape one: at 390 px wide the canvas scales to ~0.3, so a
+  // 76 px button would be only ~23 px under the thumb.
+  state.portrait = innerHeight > innerWidth;
   const dt = clamp((now - last) / 1000, 0.001, 0.05);
   last = now;
   if (audio && (state.screen !== 'play' || state.paused || state.muted))

@@ -233,7 +233,7 @@ export class Renderer {
       ctx.beginPath(); ctx.moveTo(sx, sy - r * 1.6);
       ctx.lineTo(sx - r, sy); ctx.lineTo(sx + r, sy); ctx.closePath(); ctx.fill();
     }
-    const step = 128, range = 1950;
+    const step = 128, range = 1700;
     const cells = [];
     const gx0 = Math.floor((cam.x - range) / step), gx1 = Math.floor((cam.x + range) / step);
     const gy0 = Math.floor((cam.y - range) / step), gy1 = Math.floor((cam.y + range) / step);
@@ -250,42 +250,86 @@ export class Renderer {
     }
     cells.sort((a, b) => b.dist - a.dist);
     const dusk = state.mission.dusk;
+    // Ground colour at any point, blended by height, moisture and a
+    // fine noise field so neighbouring patches melt into each other
+    // instead of meeting in hard 128 m colour steps (v10 environment).
+    const groundCol = (wx, wy) => {
+      const kind = groundKind(wx, wy);
+      const hh = terrainHeight(wx, wy);
+      const fc = state.fire.idx(wx, wy);
+      const fs2 = fc >= 0 ? state.fire.cells[fc] : 0;
+      const nz = hash2(Math.floor(wx / 64), Math.floor(wy / 64)) * 0.6 +
+        hash2(Math.floor(wx / 256), Math.floor(wy / 256)) * 0.4;
+      let col;
+      if (kind === 'water') {
+        const depth = clamp(1 - lakeFactor(wx, wy), 0, 1);
+        col = mix(mix([104, 172, 188], [18, 72, 122], depth), [70, 80, 126], dusk * 0.42);
+        // Sunset specular path: glitter where the view grazes west.
+        const viewA = Math.atan2(wx - cam.x, wy - cam.y);
+        let rel = viewA + Math.PI / 2;
+        while (rel > Math.PI) rel -= Math.PI * 2;
+        while (rel < -Math.PI) rel += Math.PI * 2;
+        const spec = Math.exp(-rel * rel * 5.5) * (0.35 + nz * 0.65);
+        col = mix(col, [255, 196, 128], clamp(spec, 0, 0.55));
+      }
+      else if (kind === 'runway') col = [88, 84, 80];
+      else if (fs2 === 2) col = mix([30, 26, 24], [58, 48, 40], nz);
+      else if (fs2 === 3) col = mix([40, 74, 54], [66, 98, 66], nz);
+      else if (kind === 'rock') col = mix([96, 90, 88], [126, 116, 106], nz);
+      else if (kind === 'alpine') col = mix([96, 118, 98], [176, 186, 190], clamp((hh - 480) / 330, 0, 1));
+      else if (kind === 'settled') col = mix([138, 126, 88], [164, 150, 104], nz);
+      else {
+        col = mix(mix([24, 68, 36], [76, 122, 54], nz), [112, 132, 68],
+          clamp((hh - 240) / 720, 0, 0.42));
+        if (nz > 0.82) col = mix(col, [128, 116, 58], 0.35);   // dry clearings
+      }
+      // Slope shading from the west sun, both axes, low contrast.
+      const shade = 0.93 + clamp((terrainHeight(wx + 90, wy) - hh) / 300, -0.1, 0.11) +
+        clamp((terrainHeight(wx, wy + 90) - hh) / 900, -0.04, 0.04);
+      return col.map(v => v * shade);
+    };
     for (const c of cells) {
       const kind = groundKind(c.cx, c.cy);
-      const h = terrainHeight(c.cx, c.cy);
       const fireCell = state.fire.idx(c.cx, c.cy);
       const fs = fireCell >= 0 ? state.fire.cells[fireCell] : 0;
-      let col;
-      if (kind === 'water') { const depth = clamp(1 - lakeFactor(c.cx, c.cy), 0, 1); col = mix(mix([86, 156, 178], [24, 84, 128], depth), [74, 82, 124], dusk * 0.45); }
-      else if (kind === 'runway') col = [88, 84, 80];
-      else if (fs === 2) col = [38, 34, 32];                       // burned black
-      else if (fs === 3) col = [52, 84, 62];                       // soaked dark green
-      else if (kind === 'rock') col = [104, 96, 92];
-      else if (kind === 'alpine') col = mix([104, 122, 104], [168, 178, 182], clamp((h - 500) / 320, 0, 1));
-      else if (kind === 'settled') col = [150, 138, 96];
-      else col = mix(mix([30, 78, 42], [70, 116, 52], hash2(c.gx, c.gy)), [104, 128, 66], clamp((h - 260) / 700, 0, 0.4));
-      // Slope shading from the west sun + aerial perspective. Keep facet
-      // contrast low: rolling forested hills, not a patchwork quilt.
-      const shade = 0.94 + clamp((terrainHeight(c.cx + 160, c.cy) - h) / 260, -0.09, 0.1);
-      col = col.map(v => v * shade);
       const fog = clamp((c.dist - 1100) / 2600, 0, 0.58);
-      col = mix(col, mix([168, 178, 170], [132, 104, 102], dusk), fog);
-      ctx.fillStyle = css(col);
-      ctx.beginPath();
-      ctx.moveTo(c.pts[0].sx, c.pts[0].sy);
-      for (let i = 1; i < c.pts.length; i++) ctx.lineTo(c.pts[i].sx, c.pts[i].sy);
-      ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = css(col); ctx.lineWidth = 1.6; ctx.stroke();  // hide facet seams
+      const fogCol = mix([168, 178, 170], [132, 104, 102], dusk);
+      // 2x2 sub-patches with their own blended colour: the big flat
+      // triangles of v9 become rolling, mottled ground.
+      const sub = c.dist < 1150 ? 2 : 1, ss = step / sub;
+      for (let sj = 0; sj < sub; sj++) for (let si = 0; si < sub; si++) {
+        const x0 = c.gx * step + si * ss, y0 = c.gy * step + sj * ss;
+        const pts = sub === 1 ? c.pts : this.clipNear(cam,
+          [[x0, y0], [x0 + ss, y0], [x0 + ss, y0 + ss], [x0, y0 + ss]]
+            .map(([px, py]) => [px, py, terrainHeight(px, py)]));
+        if (pts.length < 3) continue;
+        const col = mix(groundCol(x0 + ss / 2, y0 + ss / 2), fogCol, fog);
+        ctx.fillStyle = css(col);
+        ctx.beginPath();
+        ctx.moveTo(pts[0].sx, pts[0].sy);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].sx, pts[i].sy);
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = css(col); ctx.lineWidth = 1.6; ctx.stroke();
+      }
       if (kind === 'water' && c.dist < 2200) {                     // ripples + sun glitter
-        for (let r = 0; r < 3; r++) {
+        for (let r = 0; r < 5; r++) {
           const ph = hash2(c.gx * 3 + r, c.gy * 5) * 6.28 + this.time * (0.7 + r * 0.23);
-          const q = c.pts[r % 4];
-          ctx.strokeStyle = `rgba(${r ? '190,226,248' : '255,222,170'},${0.16 + 0.1 * Math.sin(ph)})`;
-          ctx.lineWidth = Math.max(1, 2.2 * q.f);
+          const q = c.pts[r % c.pts.length];   // clipped quads may have <4 pts
+          const warm = r % 2 === 0;
+          ctx.strokeStyle = `rgba(${warm ? '255,214,150' : '190,226,248'},${0.14 + 0.13 * Math.sin(ph)})`;
+          ctx.lineWidth = Math.max(1, 2 * q.f);
+          const gx2 = q.sx + (hash2(r, c.gx) - 0.5) * step * q.f * 0.7;
           ctx.beginPath();
-          ctx.moveTo(q.sx - step * q.f * 0.32, q.sy + Math.sin(ph) * 2);
-          ctx.quadraticCurveTo(q.sx, q.sy - 3 * q.f, q.sx + step * q.f * 0.32, q.sy + Math.cos(ph) * 2);
+          ctx.moveTo(gx2 - step * q.f * 0.2, q.sy + Math.sin(ph) * 2);
+          ctx.quadraticCurveTo(gx2, q.sy - 3 * q.f, gx2 + step * q.f * 0.2, q.sy + Math.cos(ph) * 2);
           ctx.stroke();
+        }
+        // Foam lace along the shoreline.
+        if (lakeFactor(c.cx, c.cy) > 0.8) {
+          ctx.strokeStyle = 'rgba(238,250,252,0.5)'; ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          c.pts.forEach((q, i) => i ? ctx.lineTo(q.sx, q.sy) : ctx.moveTo(q.sx, q.sy));
+          ctx.closePath(); ctx.stroke();
         }
       }
       // Varied pines on near forest; charred trunks where burned, dark wet
@@ -294,21 +338,40 @@ export class Renderer {
         // Canopy texture first: many small crowns so the valley reads as
         // continuous forest at screenshot size, then hero pines on top.
         if (fs !== 2) {
-          const dots = c.dist < 900 ? 7 : c.dist < 1400 ? 4 : 2;
+          const dots = c.dist < 900 ? 5 : c.dist < 1400 ? 3 : 2;
           for (let dI = 0; dI < dots; dI++) {
             const dx = c.cx + (hash2(c.gx * 13 + dI, c.gy * 7) - 0.5) * step;
             const dy = c.cy + (hash2(c.gx * 5, c.gy * 13 + dI) - 0.5) * step;
             if (groundKind(dx, dy) === 'water') continue;
             const q = this.project(cam, dx, dy, terrainHeight(dx, dy));
             if (!q) continue;
-            const r = Math.max(1.2, (7 + hash2(dI, c.gx) * 9) * q.f);
-            const tone = mix([22, 62, 34], [86, 128, 58], hash2(dI * 3, c.gy));
-            ctx.fillStyle = css(mix(tone, [150, 160, 150], fog), 0.9);
+            const r = Math.max(1.2, (6 + hash2(dI, c.gx) * 12) * q.f);
+            const hv = hash2(dI * 3, c.gy);
+            // Spruce dark, pine mid, larch olive, a few autumn crowns.
+            const tone = hv > 0.93 ? [146, 96, 44] : hv > 0.78 ? [96, 124, 54] :
+              mix([18, 54, 30], [82, 126, 56], hv);
+            // Long dusk shadow thrown east of every crown.
+            ctx.fillStyle = 'rgba(14,34,22,0.34)';
             ctx.beginPath();
-            ctx.moveTo(q.sx, q.sy - r * 1.5);
-            ctx.lineTo(q.sx - r * 0.72, q.sy);
-            ctx.lineTo(q.sx + r * 0.72, q.sy);
+            ctx.ellipse(q.sx + r * 0.9, q.sy + r * 0.12, r * 1.15, r * 0.3, 0, 0, 7);
+            ctx.fill();
+            ctx.fillStyle = css(mix(tone, [150, 160, 150], fog), 0.94);
+            ctx.beginPath();
+            if (hv > 0.78) {                       // rounded broadleaf crown
+              ctx.ellipse(q.sx, q.sy - r * 0.72, r * 0.85, r * 0.78, 0, 0, 7);
+            } else {                                // conifer spire, slight lean
+              const lean2 = (hash2(dI, c.gy * 3) - 0.5) * r * 0.5;
+              ctx.moveTo(q.sx + lean2, q.sy - r * (1.35 + hv * 0.7));
+              ctx.quadraticCurveTo(q.sx - r * 0.8, q.sy - r * 0.4, q.sx - r * 0.72, q.sy);
+              ctx.lineTo(q.sx + r * 0.72, q.sy);
+              ctx.quadraticCurveTo(q.sx + r * 0.8, q.sy - r * 0.4, q.sx + lean2, q.sy - r * (1.35 + hv * 0.7));
+            }
             ctx.closePath(); ctx.fill();
+            // Sunlit rim on the west edge.
+            ctx.fillStyle = 'rgba(255,196,128,0.28)';
+            ctx.beginPath();
+            ctx.ellipse(q.sx - r * 0.42, q.sy - r * 0.8, r * 0.3, r * 0.55, 0.3, 0, 7);
+            ctx.fill();
           }
         }
         const cluster = hash2(Math.floor(c.gx / 3), Math.floor(c.gy / 3));
@@ -520,12 +583,20 @@ export class Renderer {
           ctx.closePath(); ctx.fill();
         }
       }
-      // Ground glow.
-      const glow = ctx.createRadialGradient(base.sx, base.sy, 1, base.sx, base.sy, s * 1.15);
-      glow.addColorStop(0, 'rgba(255,150,50,0.68)');
+      // Orange firelight thrown onto the surrounding forest floor.
+      const glow = ctx.createRadialGradient(base.sx, base.sy, 1, base.sx, base.sy, s * 2.1);
+      glow.addColorStop(0, 'rgba(255,158,54,0.8)');
+      glow.addColorStop(0.45, 'rgba(244,104,34,0.42)');
       glow.addColorStop(1, 'rgba(255,90,30,0)');
       ctx.fillStyle = glow;
-      ctx.beginPath(); ctx.ellipse(base.sx, base.sy, s * 1.15, s * 0.3, 0, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(base.sx, base.sy, s * 2.1, s * 0.55, 0, 0, 7); ctx.fill();
+      // Lit smoke base: the underside of the column catches the fire.
+      const under = ctx.createRadialGradient(base.sx, base.sy - s * 1.6, 1,
+        base.sx, base.sy - s * 1.6, s * 1.5);
+      under.addColorStop(0, 'rgba(255,140,64,0.34)');
+      under.addColorStop(1, 'rgba(255,110,44,0)');
+      ctx.fillStyle = under;
+      ctx.beginPath(); ctx.ellipse(base.sx, base.sy - s * 1.6, s * 1.5, s * 0.9, 0, 0, 7); ctx.fill();
       // Flame body: many small curved tongues merged into one irregular
       // silhouette per layer, dark red shell to white-hot core.
       const layers = [
@@ -708,12 +779,13 @@ export class Renderer {
           Math.max(1.2, s * 0.08), 0, 7);
         ctx.fill();
       }
-      for (let k = 0; k < 6; k++) {                          // steam column
-        const px = q.sx + (hash2(k, sp.x | 0) - 0.5) * s * 1.2;
-        const py = q.sy - s * (0.24 + age * 0.85) - k * s * 0.17;
-        const pr = s * (0.3 + k * 0.12 + age * 0.26);
+      for (let k = 0; k < 9; k++) {                          // steam column
+        const px = q.sx + (hash2(k, sp.x | 0) - 0.5) * s * 1.5;
+        const py = q.sy - s * (0.24 + age * 0.95) - k * s * 0.2;
+        const pr = s * (0.34 + k * 0.14 + age * 0.3);
         const g = ctx.createRadialGradient(px, py - pr * 0.4, 1, px, py, pr);
-        g.addColorStop(0, `rgba(246,250,252,${Math.max(0, 0.58 - age * 0.36)})`);
+        g.addColorStop(0, `rgba(250,252,253,${Math.max(0, 0.78 - age * 0.34)})`);
+        g.addColorStop(0.55, `rgba(232,240,244,${Math.max(0, 0.42 - age * 0.2)})`);
         g.addColorStop(1, 'rgba(246,250,252,0)');
         ctx.fillStyle = g;
         ctx.beginPath(); ctx.ellipse(px, py, pr * 1.25, pr * 0.74, 0, 0, 7); ctx.fill();
@@ -722,16 +794,45 @@ export class Renderer {
   }
   aimMarker(cam, state) {
     const { ctx } = this;
-    const q = this.project(cam, state.aim.x, state.aim.y, terrainHeight(state.aim.x, state.aim.y) + 6);
-    if (!q) return;
-    const r = Math.min(120, Math.max(9, 120 * q.f));
+    const raw = this.projectRaw(cam, state.aim.x, state.aim.y,
+      terrainHeight(state.aim.x, state.aim.y) + 6);
+    const q = this.projectCam(cam, raw);
+    // The true impact point is never faked: when it falls behind the
+    // cockpit panel, below the frame or behind the aircraft, show a
+    // direction cue at the edge of the visible area instead of a ring
+    // drawn over the instruments (v9 cockpit overlap).
+    const panelTop = cam.cockpit ? H - 176 : H - 24;
+    const visible = q && q.sx > 30 && q.sx < W - 30 && q.sy > 70 && q.sy < panelTop;
     ctx.strokeStyle = state.plane.water >= 8 ? 'rgba(140,220,255,0.95)' : 'rgba(255,170,120,0.7)';
+    ctx.fillStyle = ctx.strokeStyle;
     ctx.lineWidth = 2.5;
-    ctx.beginPath(); ctx.ellipse(q.sx, q.sy, r, r * 0.34, 0, 0, 7); ctx.stroke();
+    if (visible) {
+      const r = Math.min(120, Math.max(9, 120 * q.f));
+      ctx.beginPath(); ctx.ellipse(q.sx, q.sy, r, r * 0.34, 0, 0, 7); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(q.sx - r * 0.4, q.sy); ctx.lineTo(q.sx + r * 0.4, q.sy);
+      ctx.moveTo(q.sx, q.sy - r * 0.16); ctx.lineTo(q.sx, q.sy + r * 0.16);
+      ctx.stroke();
+      return;
+    }
+    // Direction from screen centre toward the real point (or straight
+    // down when it is behind/below the nose), clamped inside the glass.
+    let dx, dy;
+    if (!q || raw.fwd < 18) { dx = clamp(raw.right, -1, 1) * 0.6; dy = 1; }
+    else { dx = q.sx - W / 2; dy = q.sy - H * 0.42; }
+    const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
+    const cx = clamp(W / 2 + dx * 430, 110, W - 110);
+    const cy = clamp(H * 0.42 + dy * 210, 110, panelTop - 34);
+    const dist = Math.round(Math.hypot(state.aim.x - state.plane.x,
+      state.aim.y - state.plane.y));
+    ctx.save();
+    ctx.translate(cx, cy); ctx.rotate(Math.atan2(dy, dx));
     ctx.beginPath();
-    ctx.moveTo(q.sx - r * 0.4, q.sy); ctx.lineTo(q.sx + r * 0.4, q.sy);
-    ctx.moveTo(q.sx, q.sy - r * 0.16); ctx.lineTo(q.sx, q.sy + r * 0.16);
-    ctx.stroke();
+    ctx.moveTo(26, 0); ctx.lineTo(-12, -15); ctx.lineTo(-4, 0); ctx.lineTo(-12, 15);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+    ctx.font = '800 14px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(`DROP AIM ${dist} m`, cx, cy + 36);
   }
   aircraft(cam, state) {
     // Chase view from above-behind: the airframe is drawn in plan-oblique
