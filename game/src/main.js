@@ -340,9 +340,12 @@ function step(dt) {
     if (w.alt <= terrainHeight(w.x, w.y) + 4) {
       // Quality from the release instant (stored on the parcel), and the
       // debrief counts the actual units that left the tank.
-      const quality = clamp(1.25 - w.releaseAgl / 520, 0.3, 1.15) *
-        clamp(1.2 - w.releaseSpeed / 130, 0.45, 1.1);
-      const killed = state.fire.dropWater(w.x, w.y, 150 + w.amount * 0.55,
+      // Skill is rewarded, beginners are not shut out: the sweet spot
+      // is a low, steady pass (~140 m, ~52 m/s); a high or fast drop
+      // still weakens the front, it just cannot match a good pass.
+      const quality = clamp(1.32 - Math.abs(w.releaseAgl - 140) / 430, 0.74, 1.28) *
+        clamp(1.2 - Math.abs(w.releaseSpeed - 52) / 115, 0.74, 1.16);
+      const killed = state.fire.dropWater(w.x, w.y, 162 + w.amount * 0.62,
         (w.amount / 55) * quality, w.amount);
       state.splashes.push({ x: w.x, y: w.y, t: state.time });
       const ld = state.fire.lastDrop || { cooled: 0 };
@@ -353,7 +356,7 @@ function step(dt) {
     }
   }
   state.parcels = state.parcels.filter(w => !w.done);
-  state.splashes = state.splashes.filter(s => state.time - s.t < 1.4);
+  state.splashes = state.splashes.filter(s => state.time - s.t < 2.6);
   // Fire spreads twice a second.
   state.fireTimer += dt;
   while (state.fireTimer > 0.5) { state.fireTimer -= 0.5; state.fire.tick(rand); }

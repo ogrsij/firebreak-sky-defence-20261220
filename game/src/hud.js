@@ -110,21 +110,26 @@ export function drawHud(ctx, state) {
   // submission screenshots stay clean.
   state.touchRects = [];
   if (state.touchMode) {
+    // Layout keeps every button clear of the HUD panels: throttle and
+    // the steering cross sit in the left margin between the mission
+    // strip (ends y=102) and the gauges (start y=570); the right stack
+    // starts below the fire map (ends y=312) and stops above the tank
+    // panel (starts y=570). Gaps between neighbours are >= 8 px.
     const btn = (id, x, y, label, w = 76) => {
-      panel(ctx, x, y, w, 56, 12);
-      text(ctx, label, x + w / 2, y + 36, 17, INK, 'center', 800);
-      state.touchRects.push({ id, x, y, w, h: 56 });
+      panel(ctx, x, y, w, 52, 12);
+      text(ctx, label, x + w / 2, y + 34, 17, INK, 'center', 800);
+      state.touchRects.push({ id, x, y, w, h: 52 });
     };
-    btn('throttleUp', 24, 300, 'THR+');
-    btn('throttleDown', 24, 368, 'THR-');
-    btn('left', 24, 470, '◀');
-    btn('right', 112, 470, '▶');
-    btn('up', 68, 402, '▲');
-    btn('down', 68, 538, '▼');
-    btn('drop', W - 112, 470, 'DROP');
-    btn('view', W - 112, 402, 'VIEW');
-    btn('pause', W - 112, 334, '❚❚');
-    btn('menu', W - 112, 266, 'MENU');
+    btn('throttleUp', 16, 118, 'THR+');
+    btn('throttleDown', 16, 178, 'THR-');
+    btn('up', 100, 318, '▲');
+    btn('left', 16, 378, '◀');
+    btn('right', 184, 378, '▶');
+    btn('down', 100, 438, '▼');
+    btn('menu', W - 100, 320, 'MENU');
+    btn('pause', W - 100, 380, '❚❚');
+    btn('view', W - 100, 440, 'VIEW');
+    btn('drop', W - 100, 500, 'DROP');
     // After a real landing the END button finishes the mission, so touch
     // players never need the Enter key.
     if (p.onGround && p.speed < 6 && state.sortie && state.sortie.tookOff && state.sortie.landedAfter)

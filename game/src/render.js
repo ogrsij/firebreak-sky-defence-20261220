@@ -752,8 +752,10 @@ export class Renderer {
     // A constant rear-quarter bias keeps the view oblique even in level
     // flight; bank deepens it instead of creating it from nothing.
     const oblique = bank + (bank >= 0 ? 0.22 : -0.22);
+    // Climb foreshortens the hull and lifts the tail toward camera;
+    // descent stretches it away — posture, not just rotation.
     ctx.transform(1.08 * (1 - Math.abs(bank) * 0.12), oblique * 0.13,
-      -oblique * 0.22, 1.1, 0, 0);
+      -oblique * 0.22, 1.1 * (1 - clamp(p.pitch, -1, 1) * 0.13), 0, 0);
     const IVORY = '#f4ecd8', IVORY_SH = '#c9b995', RED = '#c03924',
       RED_SH = '#8a2817', DARK = '#2e2b28';
     const agl = p.alt - terrainHeight(p.x, p.y);
@@ -884,6 +886,25 @@ export class Renderer {
     ctx.strokeStyle = 'rgba(255,240,210,0.5)'; ctx.lineWidth = 2.4;
     for (const side of [-1, 1]) {
       ctx.beginPath(); ctx.moveTo(side * 16, -29); ctx.lineTo(side * 112, -41); ctx.stroke();
+    }
+    // Sunset rim light on the sunward flank + riveted panel lines, so
+    // the metal reads as lit sheet, not flat colour.
+    ctx.strokeStyle = 'rgba(255,170,96,0.85)'; ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(-13, -76);
+    ctx.bezierCurveTo(-19.5, -44, -19, -10, -15, 22);
+    ctx.bezierCurveTo(-11.5, 42, -7.5, 58, -4.4, 68);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(96,84,66,0.45)'; ctx.lineWidth = 0.9;
+    for (const py of [-52, -28, -2, 24, 46]) {
+      const hw = 19 - Math.abs(py + 10) * 0.14;
+      ctx.beginPath(); ctx.moveTo(-hw, py); ctx.quadraticCurveTo(0, py + 3.4, hw, py); ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(90,76,56,0.55)';
+    for (let i = 0; i < 9; i++) {
+      const ry = -66 + i * 15, rx = 16.5 - i * 1.15;
+      ctx.beginPath(); ctx.arc(-rx, ry, 1.05, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.arc(rx, ry, 1.05, 0, 7); ctx.fill();
     }
     // Cockpit glass ahead of the wing, framed, with glint.
     const glass = ctx.createLinearGradient(-13, -84, 13, -58);

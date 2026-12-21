@@ -194,7 +194,7 @@ export class FireGrid {
       const dose = strength * (1 - d / (radius * 1.25));
       if (this.cells[k] === 1) {
         const before = this.heat[k];
-        this.heat[k] -= dose * 2.05;
+        this.heat[k] -= dose * 2.6;
         heatRemoved += Math.max(0, before - Math.max(0, this.heat[k]));
         if (this.heat[k] <= 0.12) {
           this.cells[k] = 3; this.wet[k] = Math.min(1.4, 0.6 + dose); killed++;
