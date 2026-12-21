@@ -34,9 +34,12 @@ export function lakeFactor(x, y) {
   return dx * dx + dy * dy;
 }
 export function runwayLocal(x, y) {
+  // Heading vector is (sin h, cos h); across is (cos h, -sin h). This is
+  // the exact inverse of the renderer's corner transform, so drawing,
+  // takeoff roll and landing judgement share one axis convention.
   const dx = x - RUNWAY.x, dy = y - RUNWAY.y;
-  const c = Math.cos(-RUNWAY.heading), s = Math.sin(-RUNWAY.heading);
-  return { along: dx * c - dy * s, across: dx * s + dy * c };
+  const s = Math.sin(RUNWAY.heading), c = Math.cos(RUNWAY.heading);
+  return { along: dx * s + dy * c, across: dx * c - dy * s };
 }
 
 export function terrainHeight(x, y) {
@@ -148,7 +151,10 @@ export class FireGrid {
         if (this.cells[i] === 3 && this.wet[i] <= 0) this.cells[i] = 0;
       }
       if (this.cells[i] !== 1) continue;
-      this.heat[i] += 0.16;
+      // Heat saturates: a mature front is fiercer than a new ignition,
+      // but a full tank must still be able to kill cells after the
+      // minutes it takes to take off, scoop and reach the fire.
+      this.heat[i] = Math.min(1.85, this.heat[i] + 0.16);
       this.fuel[i] -= 0.008 * (0.7 + this.heat[i] * 0.3);
       if (this.fuel[i] <= 0) { this.cells[i] = 2; this.burnedHa += 1; continue; }
       const hHere = terrainHeight(gx * CELL + 50, gy * CELL + 50);
@@ -176,7 +182,7 @@ export class FireGrid {
   // handled by the caller. Soaks ground and kills burning cells it covers.
   dropWater(x, y, radius, strength, amount = strength) {
     this.drops++; this.waterUsed += amount;   // actual tank units released
-    let killed = 0;
+    let killed = 0, cooled = 0, heatRemoved = 0;
     const gx = Math.floor(x / CELL), gy = Math.floor(y / CELL);
     const r = Math.ceil(radius / CELL);
     for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) {
@@ -187,15 +193,20 @@ export class FireGrid {
       const k = cy * GRID + cx;
       const dose = strength * (1 - d / (radius * 1.25));
       if (this.cells[k] === 1) {
-        this.heat[k] -= dose * 1.5;
+        const before = this.heat[k];
+        this.heat[k] -= dose * 2.05;
+        heatRemoved += Math.max(0, before - Math.max(0, this.heat[k]));
         if (this.heat[k] <= 0.12) {
           this.cells[k] = 3; this.wet[k] = Math.min(1.4, 0.6 + dose); killed++;
-        }
+        } else if (dose > 0.08) cooled++;
       } else if (this.cells[k] === 0) {
         this.cells[k] = 3; this.wet[k] = Math.min(1.4, this.wet[k] + dose * 0.9);
       }
     }
     this.extinguished += killed;
+    // Callers distinguish a clean miss from a hit that only weakened
+    // the front (cooled cells / heat removed) in their feedback.
+    this.lastDrop = { killed, cooled, heatRemoved };
     return killed;
   }
   assetState(asset) {

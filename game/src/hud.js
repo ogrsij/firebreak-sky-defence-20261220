@@ -105,6 +105,25 @@ export function drawHud(ctx, state) {
   if (p.fuel < 18 && !p.onGround) warn('LOW FUEL — land at the strip', RED);
   if (state.message && state.time < state.messageUntil) warn(state.message, GOLD);
   drawFireMap(ctx, state, W - 238, 92, 220, 220);
+  // Touch controls appear only after a real touch, so PC play and the
+  // submission screenshots stay clean.
+  state.touchRects = [];
+  if (state.touchMode) {
+    const btn = (id, x, y, label) => {
+      panel(ctx, x, y, 76, 56, 12);
+      text(ctx, label, x + 38, y + 36, 17, INK, 'center', 800);
+      state.touchRects.push({ id, x, y, w: 76, h: 56 });
+    };
+    btn('throttleUp', 24, 300, 'THR+');
+    btn('throttleDown', 24, 368, 'THR-');
+    btn('left', 24, 470, '◀');
+    btn('right', 112, 470, '▶');
+    btn('up', 68, 402, '▲');
+    btn('down', 68, 538, '▼');
+    btn('drop', W - 112, 470, 'DROP');
+    btn('view', W - 112, 402, 'VIEW');
+    btn('pause', W - 112, 334, '❚❚');
+  }
 }
 function bar(ctx, x, y, w, h, frac, col, label) {
   ctx.fillStyle = 'rgba(255,255,255,0.12)';

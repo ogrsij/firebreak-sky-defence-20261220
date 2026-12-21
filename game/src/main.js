@@ -21,7 +21,8 @@ const state = {
   time: 0, timeLeft: 0, parcels: [], splashes: [], trace: [], message: '', messageUntil: 0,
   objective: '', groundBelow: 0, heatBelow: 0, aim: null, result: null,
   menuRects: [], briefRects: [], fire: null, plane: null, fireTimer: 0, traceTimer: 0,
-  seed: 1234567,
+  seed: 1234567, sortie: null, touchMode: false, touchRects: [], touchInput: {},
+  dropSuppressUntil: 0,
 };
 function rand() { state.seed = (state.seed * 1103515245 + 12345) & 0x7fffffff; return state.seed / 0x7fffffff; }
 function saveCareer() {
@@ -84,6 +85,10 @@ function startMission() {
     state.plane.damage.gear = state.career.damageCarry * 0.7;
   }
   state.timeLeft = m.time;
+  // Sortie history gates scoring: no takeoff, no success, no unlock.
+  state.sortie = { tookOff: false, scooped: false, dropped: false,
+    landedAfter: false, returned: false, maxAgl: 0 };
+  state.dropSuppressUntil = performance.now() + 700;
   state.parcels = []; state.splashes = []; state.trace = [];
   state.fireTimer = 0; state.traceTimer = 0; state.paused = false;
   state.screen = 'play';
@@ -98,7 +103,7 @@ function updateObjective() {
   if (p.crashed) state.objective = 'Aircraft down';
   else if (burning === 0) state.objective = 'Fire out — land at the strip to finish';
   else if (p.water >= 8) state.objective = 'Drop on the head of the fire (aim ring)';
-  else if (p.onGround && p.speed < 5 && state.timeLeft < state.mission.time - 20)
+  else if (p.onGround && p.speed < 5 && state.sortie && state.sortie.tookOff)
     state.objective = 'Landed — ENTER ends the sortie';
   else state.objective = 'Skim the lake to scoop, then climb to the front';
 }
@@ -117,14 +122,24 @@ function finishMission(reason) {
   const efficiency = fire.drops ? clamp(fire.extinguished / (fire.drops * 9), 0, 1) * 10 : 0;
   const landingBonus = p.landing ? p.landing.score / 100 * 8 : 0;
   let score = Math.round(clamp(assetScore * 0.78 + efficiency + landingBonus + 6 - burnedPenalty * 0.45, 0, 100));
+  const sortie = state.sortie || { tookOff: false };
+  // Asset survival alone must not reward doing nothing: the valley
+  // starts intact, so an idle player previously scored 84 / A rank.
+  if (!sortie.tookOff) score = Math.min(score, 8);
+  else if (!sortie.dropped && fire.extinguished === 0) score = Math.min(score, 42);
+  else if (fire.extinguished === 0) score = Math.min(score, 54);
   if (p.crashed) score = Math.min(score, 38);
   const rank = score >= 92 ? 'S — VALLEY LEGEND' : score >= 82 ? 'A — FIREBREAK ACE' :
     score >= 70 ? 'B — LINE HELD' : score >= 55 ? 'C — COSTLY SAVE' : 'D — THE VALLEY BURNS';
-  const credits = Math.round(score * 1.6 + assets.filter(a => a.savedPct > 85).length * 25);
+  const success = !p.crashed && sortie.tookOff && fire.extinguished > 0 && score >= 55;
+  const credits = !sortie.tookOff ? 0 : success
+    ? Math.round(score * 1.6 + assets.filter(a => a.savedPct > 85).length * 25)
+    : Math.round(score * 0.5);
   state.result = {
-    title: p.crashed ? 'AIRCRAFT DOWN' : fire.burningCount() === 0 ? 'FIRE OUT — VALLEY SAVED' : 'SORTIE COMPLETE',
-    subtitle: reason,
-    success: !p.crashed && score >= 55,
+    title: p.crashed ? 'AIRCRAFT DOWN' : !sortie.tookOff ? 'NO SORTIE FLOWN' :
+      fire.burningCount() === 0 && fire.extinguished > 0 ? 'FIRE OUT — VALLEY SAVED' : 'SORTIE COMPLETE',
+    subtitle: !sortie.tookOff ? 'The aircraft never left the strip. No credit, no unlock.' : reason,
+    success,
     score, rank, credits,
     burnedHa: fire.burnedHa, protectedHa: fire.protectedHa(),
     drops: fire.drops, waterUsed: fire.waterUsed, extinguished: fire.extinguished,
@@ -138,9 +153,10 @@ function finishMission(reason) {
   state.career.damageCarry = p.crashed ? 45 : Math.round(p.damageTotal() * 0.55);
   const prev = state.career.best[state.missionIndex];
   if (!prev || score > prev.score) state.career.best[state.missionIndex] = { score, rank };
-  if (score >= 50 && state.missionIndex >= state.career.unlocked)
+  if (success && score >= 55 && state.missionIndex >= state.career.unlocked)
     state.career.unlocked = Math.min(MISSIONS.length - 1, state.missionIndex + 1);
   saveCareer();
+  if (audio) audio.gain.gain.value = 0;   // no engine hum over the debrief
   state.screen = 'debrief';
 }
 
@@ -149,6 +165,7 @@ const keys = {};
 let mouseSteer = null;
 addEventListener('keydown', e => {
   keys[e.code] = true;
+  if (e.repeat) return;   // holding P/C/M must not flip toggles repeatedly
   ensureAudio();
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
   if (state.screen === 'menu') {
@@ -167,8 +184,9 @@ addEventListener('keydown', e => {
     if (e.code === 'KeyP') state.paused = !state.paused;
     if (e.code === 'KeyM') { state.muted = !state.muted; if (audio) audio.gain.gain.value = 0; }
     if (e.code === 'Enter' && state.plane.onGround && state.plane.speed < 6 &&
-        state.timeLeft < state.mission.time - 15) finishMission('You brought her home.');
-    if (e.code === 'Escape') state.screen = 'menu';
+        state.sortie && state.sortie.tookOff && state.sortie.landedAfter)
+      finishMission('You brought her home.');
+    if (e.code === 'Escape') { state.screen = 'menu'; if (audio) audio.gain.gain.value = 0; }
   } else if (state.screen === 'debrief') {
     if (e.code === 'Enter' || e.code === 'Escape') state.screen = 'menu';
   }
@@ -186,7 +204,18 @@ function canvasPos(e) {
 }
 canvas.addEventListener('pointerdown', e => {
   ensureAudio();
+  if (e.pointerType === 'touch') state.touchMode = true;
   const pos = canvasPos(e);
+  if (state.screen === 'play' && state.touchMode) {
+    const hit = state.touchRects.find(r => pos.x > r.x && pos.x < r.x + r.w && pos.y > r.y && pos.y < r.y + r.h);
+    if (hit) {
+      if (hit.id === 'drop') dropWater();
+      else if (hit.id === 'view') state.view = state.view === 'chase' ? 'cockpit' : 'chase';
+      else if (hit.id === 'pause') { state.paused = !state.paused; if (audio && state.paused) audio.gain.gain.value = 0; }
+      else state.touchInput[hit.id] = true;
+      return;
+    }
+  }
   if (state.screen === 'menu') {
     const hit = state.menuRects.find(r => pos.x > r.x && pos.x < r.x + r.w && pos.y > r.y && pos.y < r.y + r.h);
     if (hit) briefMission(hit.i);
@@ -203,9 +232,14 @@ canvas.addEventListener('pointermove', e => { if (mouseSteer) mouseSteer = canva
 // A short click/tap (little movement) drops water, matching the SPACE /
 // CLICK prompt; press-and-drag steers instead.
 let pressAt = null;
-canvas.addEventListener('pointerdown', e => { pressAt = { ...canvasPos(e), t: performance.now() }; });
+canvas.addEventListener('pointerdown', e => {
+  // Only a press that BEGINS in play can become a drop click; the brief
+  // screen's FLY click must not leak through and erase the takeoff hint.
+  pressAt = state.screen === 'play' ? { ...canvasPos(e), t: performance.now() } : null;
+});
 addEventListener('pointerup', e => {
-  if (pressAt && state.screen === 'play') {
+  state.touchInput = {};
+  if (pressAt && state.screen === 'play' && performance.now() > state.dropSuppressUntil) {
     const pos = canvasPos(e);
     if (Math.hypot(pos.x - pressAt.x, pos.y - pressAt.y) < 9 && performance.now() - pressAt.t < 450)
       dropWater();
@@ -218,6 +252,7 @@ function dropWater() {
   const env = environment();
   const parcel = state.plane.releaseWater(env);
   if (parcel) {
+    if (state.sortie) state.sortie.dropped = true;
     parcel.seed = Math.floor(rand() * 9999);
     state.parcels.push(parcel);
     whoosh();
@@ -254,15 +289,32 @@ function step(dt) {
     yaw: (keys.KeyE ? 1 : 0) - (keys.KeyQ ? 1 : 0),
     throttleDelta: (keys.KeyW || keys.ShiftLeft ? 1 : 0) - (keys.KeyS || keys.ControlLeft ? 1 : 0),
   };
-  if (mouseSteer) {
+  if (mouseSteer && !state.touchMode) {
     input.roll = clamp((mouseSteer.x - W / 2) / 300, -1, 1);
     input.pitch = clamp((H * 0.52 - mouseSteer.y) / 260, -1, 1);
   }
+  const ti = state.touchInput;
+  if (ti.left) input.roll = -1;
+  if (ti.right) input.roll = 1;
+  if (ti.up) input.pitch = 1;
+  if (ti.down) input.pitch = -1;
+  if (ti.throttleUp) input.throttleDelta = 1;
+  if (ti.throttleDown) input.throttleDelta = -1;
   state.groundBelow = terrainHeight(p.x, p.y);
   state.heatBelow = heatUnder(p.x, p.y);
   const env = environment();
   const wasFull = p.water >= p.tankCap - 0.01;
+  const wasGround = p.onGround;
   p.step(dt, input, env);
+  if (state.sortie) {
+    if (!p.onGround) state.sortie.tookOff = true;
+    if (p.scooping) state.sortie.scooped = true;
+    if (state.sortie.tookOff && !wasGround && p.onGround) {
+      state.sortie.landedAfter = true;
+      state.sortie.returned = true;
+    }
+    state.sortie.maxAgl = Math.max(state.sortie.maxAgl, p.alt - state.groundBelow);
+  }
   if (!wasFull && p.water >= p.tankCap - 0.01) { say('TANK FULL — climb to the front', 2.8); chime(); }
   state.aim = p.water >= 8 && !p.onGround ? p.aimPoint(env) : null;
   // Falling water parcels.
@@ -281,7 +333,9 @@ function step(dt) {
       const killed = state.fire.dropWater(w.x, w.y, 150 + w.amount * 0.55,
         (w.amount / 55) * quality, w.amount);
       state.splashes.push({ x: w.x, y: w.y, t: state.time });
+      const ld = state.fire.lastDrop || { cooled: 0 };
       say(killed > 2 ? `DIRECT HIT — ${killed} ha doused` : killed > 0 ? `Edge hit — ${killed} ha doused` :
+        ld.cooled > 0 ? `Hit — front weakened (${ld.cooled} cells cooled), drop again` :
         'Missed the front — check the aim ring', 2.6);
       w.done = true;
     }
@@ -313,6 +367,8 @@ let last = performance.now();
 function frame(now) {
   const dt = clamp((now - last) / 1000, 0.001, 0.05);
   last = now;
+  if (audio && (state.screen !== 'play' || state.paused || state.muted))
+    audio.gain.gain.value = 0;
   step(dt);
   if (state.screen === 'menu') drawMenu(ctx, state);
   else if (state.screen === 'brief') drawBrief(ctx, state);

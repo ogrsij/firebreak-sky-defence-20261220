@@ -173,19 +173,25 @@ export class Renderer {
   distantRidges(cam, mission) {
     const { ctx } = this;
     const horizon = H * 0.46 + cam.pitch * 520;
+    // Five receding ranges (v5 depth): each nearer layer is darker,
+    // greener and lower, with its own irregular ridge line — the
+    // midground must never meet the distance in one straight wall.
     const layers = [
-      { amp: 104, base: horizon + 4, col: mix([104, 132, 158], [76, 78, 112], mission.dusk), snow: 0.4 },
-      { amp: 72, base: horizon + 30, col: mix([62, 102, 104], [52, 66, 86], mission.dusk), snow: 0.16 },
-      { amp: 42, base: horizon + 58, col: mix([44, 88, 66], [40, 58, 62], mission.dusk), snow: 0 },
+      { amp: 118, base: horizon - 6, col: mix([122, 148, 172], [88, 88, 122], mission.dusk), snow: 0.5 },
+      { amp: 92, base: horizon + 16, col: mix([88, 124, 140], [66, 76, 104], mission.dusk), snow: 0.3 },
+      { amp: 70, base: horizon + 38, col: mix([62, 108, 104], [52, 70, 88], mission.dusk), snow: 0.14 },
+      { amp: 52, base: horizon + 62, col: mix([48, 98, 76], [44, 64, 70], mission.dusk), snow: 0 },
+      { amp: 36, base: horizon + 90, col: mix([40, 90, 60], [38, 58, 58], mission.dusk), snow: 0 },
     ];
     for (const [li, L] of layers.entries()) {
       ctx.fillStyle = css(L.col, 0.92);
       ctx.beginPath(); ctx.moveTo(-40, L.base + 90);
       const peaks = [];
-      for (let x = -40; x <= W + 40; x += 46) {
+      for (let x = -40; x <= W + 40; x += 26) {
         const worldA = cam.heading + Math.atan2(x - W / 2, cam.focal);
-        const n = Math.sin(worldA * 7 + li * 2.4) * 0.5 + Math.sin(worldA * 17 + li) * 0.32 + Math.sin(worldA * 31) * 0.18;
-        const y = L.base - (0.35 + Math.abs(n)) * L.amp;
+        const n = Math.sin(worldA * 5 + li * 2.4) * 0.46 + Math.sin(worldA * 13 + li * 1.7) * 0.34 +
+          Math.sin(worldA * 29 + li) * 0.2 + Math.sin(worldA * 53) * 0.08;
+        const y = L.base - (0.22 + Math.abs(n)) * L.amp;
         peaks.push([x, y]); ctx.lineTo(x, y);
       }
       ctx.lineTo(W + 40, L.base + 90); ctx.closePath(); ctx.fill();
@@ -207,7 +213,26 @@ export class Renderer {
     base.addColorStop(0, css(mix([96, 124, 112], [92, 78, 88], duskB)));
     base.addColorStop(0.35, css(mix([52, 96, 62], [54, 66, 62], duskB)));
     base.addColorStop(1, css(mix([30, 72, 44], [30, 48, 42], duskB)));
-    ctx.fillStyle = base; ctx.fillRect(0, Math.max(0, horizon - 60), W, H);
+    // Irregular top edge following a far tree line: a straight fill
+    // edge read as a giant green wall against the ridges (v6 cover).
+    ctx.fillStyle = base;
+    ctx.beginPath();
+    ctx.moveTo(-40, H);
+    for (let x = -40; x <= W + 40; x += 34) {
+      const worldA = cam.heading + Math.atan2(x - W / 2, cam.focal);
+      const n = Math.sin(worldA * 9 + 1.3) * 16 + Math.sin(worldA * 23) * 9 + Math.sin(worldA * 47) * 4;
+      ctx.lineTo(x, horizon + 74 + n);
+    }
+    ctx.lineTo(W + 40, H); ctx.closePath(); ctx.fill();
+    // Distant canopy speckle on the skirt so it reads as forest depth.
+    ctx.fillStyle = 'rgba(24,58,36,0.35)';
+    for (let i = 0; i < 130; i++) {
+      const sx = hash2(i, 77) * W;
+      const sy = horizon + 92 + hash2(i, 91) * 130;
+      const r = 3 + hash2(i, 55) * 7;
+      ctx.beginPath(); ctx.moveTo(sx, sy - r * 1.6);
+      ctx.lineTo(sx - r, sy); ctx.lineTo(sx + r, sy); ctx.closePath(); ctx.fill();
+    }
     const step = 128, range = 1950;
     const cells = [];
     const gx0 = Math.floor((cam.x - range) / step), gx1 = Math.floor((cam.x + range) / step);
@@ -395,12 +420,20 @@ export class Renderer {
         const w = ctx.measureText(text).width + 16;
         // Keep clear of the aircraft silhouette and every HUD panel:
         // try offsets around the anchor, take the first collision-free one.
+        // Centre warning stack (STALL / THERMAL / LOW FUEL / message)
+        // is dynamic: labels must dodge wherever it currently sits.
+        const warnCount = (state.plane.stalled ? 1 : 0) +
+          (state.heatBelow > 0.4 ? 1 : 0) +
+          (state.plane.fuel < 18 && !state.plane.onGround ? 1 : 0) +
+          (state.message && state.time < state.messageUntil ? 1 : 0);
         const blocked = [
           ...(state.view === 'cockpit'
             ? [[0, 0, 96, H], [W - 110, 0, 110, H], [80, H - 180, W - 160, 180]]
             : [[400, 165, 480, 400]]), // aircraft wingspan / cockpit pillars+panel
           [10, 8, 370, 104], [442, 8, 396, 62], [1034, 8, 238, 316],
           [10, H - 158, 402, 150], [942, H - 158, 330, 150],
+          ...(warnCount ? [[W / 2 - 330, 92, 660, warnCount * 44 + 8]] : []),
+          ...this.pendingLabels.map(L => [L.lx - L.w / 2, L.ly - 14, L.w, 24]),
         ];
         const hits = (x, y) => blocked.some(([bx, by, bw, bh]) =>
           x + w / 2 > bx && x - w / 2 < bx + bw && y + 10 > by && y - 14 < by + bh);
@@ -710,8 +743,11 @@ export class Renderer {
     ctx.translate(W / 2 + bank * 54,
       H * 0.58 + p.pitch * 26 - this.dropBlend * 122 + Math.abs(bank) * 14);
     ctx.rotate(-p.roll * 0.82);
-    ctx.transform(1.08 * (1 - Math.abs(bank) * 0.1), bank * 0.1,
-      -bank * 0.16, 1.08, 0, 0);
+    // Rear-above oblique: shear grows with bank so the flank, wing
+    // thickness and nacelle depth stay visible instead of a flat
+    // illustration simply rotating in the picture plane.
+    ctx.transform(1.08 * (1 - Math.abs(bank) * 0.12), bank * 0.14,
+      -bank * 0.24, 1.08, 0, 0);
     const IVORY = '#f4ecd8', IVORY_SH = '#c9b995', RED = '#c03924',
       RED_SH = '#8a2817', DARK = '#2e2b28';
     const agl = p.alt - terrainHeight(p.x, p.y);
@@ -979,6 +1015,15 @@ export class Renderer {
       ctx.fillStyle = 'rgba(178,228,252,0.85)';
       ctx.beginPath(); ctx.ellipse(0, 30, 12, 7, 0, 0, 7); ctx.fill();
     }
+    // Sunset wash: warm light rakes in from the west (left) across the
+    // metal skin; the shaded side falls cool. Clipped to the wingspan
+    // silhouette band so it tints the airframe, not the scenery.
+    const sunWash = ctx.createLinearGradient(-170, -60, 170, 70);
+    sunWash.addColorStop(0, 'rgba(255,166,88,0.30)');
+    sunWash.addColorStop(0.45, 'rgba(255,190,120,0.08)');
+    sunWash.addColorStop(1, 'rgba(70,90,140,0.16)');
+    ctx.fillStyle = sunWash;
+    hullPath(); ctx.fill();   // warm metal skin, hull only
     ctx.restore();
   }
   cockpitFrame(state) {
@@ -1090,12 +1135,26 @@ export class Renderer {
         !overLake ? 'SCOOP: not over lake' : !altOk ? 'SCOOP: height 2-26 m' :
         !spdOk ? 'SCOOP: speed 122-281' : 'SCOOP: level wings', rx + 126, ry + 110);
     }
-    // Prop blur arcs at the edges only.
-    ctx.strokeStyle = 'rgba(30,28,28,0.16)'; ctx.lineWidth = 26;
+    // Propeller discs: translucent filled blur with a brighter rim and
+    // faint blade ghosts sweeping inside, not bare transparent curves.
     for (const side of [-1, 1]) {
-      ctx.beginPath();
-      ctx.arc(W / 2 + side * 330, H * 0.42, 150, side > 0 ? 2.4 : -0.7, side > 0 ? 3.6 : 0.5);
-      ctx.stroke();
+      const px = W / 2 + side * 330, py = H * 0.42, pr = 152;
+      const pg = ctx.createRadialGradient(px, py, 8, px, py, pr);
+      pg.addColorStop(0, 'rgba(34,32,32,0.03)');
+      pg.addColorStop(0.72, 'rgba(34,32,32,0.10)');
+      pg.addColorStop(0.94, 'rgba(34,32,32,0.22)');
+      pg.addColorStop(1, 'rgba(34,32,32,0)');
+      ctx.fillStyle = pg;
+      ctx.beginPath(); ctx.ellipse(px, py, pr * 0.62, pr, 0, 0, 7); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,226,180,0.13)'; ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.ellipse(px, py, pr * 0.62, pr, 0, 0, 7); ctx.stroke();
+      ctx.strokeStyle = 'rgba(30,28,28,0.11)'; ctx.lineWidth = 8; ctx.lineCap = 'round';
+      for (let b = 0; b < 3; b++) {
+        const a = this.time * 31 + side + b * 2.094;
+        ctx.beginPath(); ctx.moveTo(px, py);
+        ctx.lineTo(px + Math.cos(a) * pr * 0.58, py + Math.sin(a) * pr * 0.94);
+        ctx.stroke();
+      }
     }
   }
 }

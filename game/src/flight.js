@@ -61,8 +61,18 @@ export class Aircraft {
     const shake = Math.sin(env.time * 7.3 + this.x * 0.01) * turb;
     this.vs = this.onGround ? 0 : climb + shake * 2.4;
     this.alt = this.onGround ? ground + 3 : this.alt + this.vs * dt;
-    const vx = Math.sin(this.heading) * this.speed + env.windX;
-    const vy = Math.cos(this.heading) * this.speed + env.windY;
+    // Parked or slow-taxiing aircraft are held by brakes and hull
+    // friction: wind drift only builds once genuinely rolling/flying.
+    // (Full wind on a parked plane walked it off the strip and the
+    // rough-field branch then ate the gear to 25% damage in 16 s.)
+    const windFactor = this.onGround ? clamp((this.speed - 6) / 30, 0, 1) : 1;
+    if (this.onGround) {
+      this.pitch *= Math.max(0, 1 - dt * 2.2);        // nose settles on rollout
+      if (this.throttle < 0.3)
+        this.speed = Math.max(0, this.speed - dt * 9); // brakes bite
+    }
+    const vx = Math.sin(this.heading) * this.speed + env.windX * windFactor;
+    const vy = Math.cos(this.heading) * this.speed + env.windY * windFactor;
     this.x += vx * dt; this.y += vy * dt;
     this.distance += this.speed * dt;
     this.x = clamp(this.x, 120, 6280); this.y = clamp(this.y, 120, 6280);
@@ -76,6 +86,7 @@ export class Aircraft {
       this.alt = Math.max(this.alt, ground + 7);
     }
     // Ground contact.
+    const wasOnGround = this.onGround;
     const g2 = terrainHeight(this.x, this.y);
     if (this.alt <= g2 + 3) {
       const rl = runwayLocal(this.x, this.y);
@@ -93,7 +104,7 @@ export class Aircraft {
         this.speed = Math.max(0, this.speed - dt * (this.throttle > 0.4 ? -2 : 7));
       } else if (this.speed < 16 && gentle) {
         this.onGround = true; this.alt = g2 + 3; this.vs = 0;   // rough-field stop
-        this.hurt('gear', 8);
+        if (!wasOnGround) this.hurt('gear', 8);  // once, on touchdown only
       } else {
         this.crash(onStrip ? 'Hard arrival on the strip' : 'Struck the terrain');
       }
