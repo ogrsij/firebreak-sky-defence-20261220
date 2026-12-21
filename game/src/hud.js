@@ -171,10 +171,14 @@ export function drawFireMap(ctx, state, x, y, w, h, big = false) {
   ctx.restore();
   const p = state.plane;                                         // aircraft
   if (p) { ctx.save();
-  ctx.translate(sx(p.x), sy(p.y)); ctx.rotate(p.heading);
-  ctx.fillStyle = '#fff';
-  ctx.beginPath(); ctx.moveTo(0, -8); ctx.lineTo(5.5, 6); ctx.lineTo(0, 3); ctx.lineTo(-5.5, 6);
-  ctx.closePath(); ctx.fill();
+  ctx.translate(sx(p.x), sy(p.y));
+  // Halo + dark outline so the marker stays readable over runway/assets.
+  ctx.fillStyle = 'rgba(255,217,138,0.35)';
+  ctx.beginPath(); ctx.arc(0, 0, 13, 0, 7); ctx.fill();
+  ctx.rotate(p.heading);
+  ctx.fillStyle = '#fff'; ctx.strokeStyle = '#141a20'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(6.5, 7); ctx.lineTo(0, 3.4); ctx.lineTo(-6.5, 7);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
   ctx.restore(); }
   // Wind arrow.
   const wx = x + w - 34, wy = y + 34;

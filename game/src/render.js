@@ -12,31 +12,55 @@ function mix(a, b, t) {
 function css(c, a = 1) { return `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`; }
 
 export class Renderer {
-  constructor(ctx) { this.ctx = ctx; this.time = 0; this.dropBlend = 0; this.pendingLabels = []; }
+  constructor(ctx) {
+    this.ctx = ctx; this.time = 0; this.dropBlend = 0; this.pendingLabels = [];
+    this.camHeading = null; this.camRoll = 0; this.camPitch = 0; this.focal = 620;
+  }
   // Camera sits behind/above the aircraft (chase) or at the pilot's eyes.
+  // Heading, roll and pitch lag the airframe slightly, giving the shot
+  // inertia; speed widens the focal length for a gentle FOV rush.
   project(cam, x, y, z) {
     const dx = x - cam.x, dy = y - cam.y, dz = z - cam.alt;
-    const sin = Math.sin(-cam.heading), cos = Math.cos(-cam.heading);
     const fwd = dx * Math.sin(cam.heading) + dy * Math.cos(cam.heading);
-    const right = dx * cos - dy * sin * -1;
     const rx = dx * Math.cos(cam.heading) - dy * Math.sin(cam.heading);
     if (fwd < 18) return null;
-    const f = 620 / fwd;
+    const f = cam.focal / fwd;
     const horizon = H * 0.46 + cam.pitch * 520;
-    return { sx: W / 2 + rx * f, sy: horizon - dz * f, f, fwd, right: rx };
+    let sx = W / 2 + rx * f, sy = horizon - dz * f;
+    // Roll the whole world a fraction of the bank: the horizon tilts in a
+    // turn (more in cockpit, restrained in chase to avoid sickness).
+    const tilt = -cam.roll * (cam.cockpit ? 0.72 : 0.34);
+    const cx = sx - W / 2, cy = sy - H * 0.46;
+    sx = W / 2 + cx * Math.cos(tilt) - cy * Math.sin(tilt);
+    sy = H * 0.46 + cx * Math.sin(tilt) + cy * Math.cos(tilt);
+    return { sx, sy, f, fwd, right: rx };
   }
   drawScene(state) {
     const { ctx } = this;
     this.time = state.time;
     const p = state.plane, mission = state.mission;
     const cockpit = state.view === 'cockpit';
+    // Lagged camera state: heading follows with inertia so a banked turn
+    // reveals the aircraft from the diagonal rear, not dead astern.
+    if (this.camHeading === null) this.camHeading = p.heading;
+    let dh = p.heading - this.camHeading;
+    while (dh > Math.PI) dh -= Math.PI * 2;
+    while (dh < -Math.PI) dh += Math.PI * 2;
+    this.camHeading += dh * (cockpit ? 0.5 : 0.16);
+    this.camRoll += (p.roll - this.camRoll) * 0.14;
+    this.camPitch += (p.pitch - this.camPitch) * 0.18;
+    const targetFocal = 620 - clamp((p.speed - 46) / 60, 0, 1) * 92;
+    this.focal += (targetFocal - this.focal) * 0.05;
     const back = cockpit ? 0 : 118, up = cockpit ? 4 : 62;
+    // Lateral offset opposite the bank (never while scooping: level shot).
+    const side = cockpit || p.scooping ? 0 : -this.camRoll * 46;
     const cam = {
-      x: p.x - Math.sin(p.heading) * back,
-      y: p.y - Math.cos(p.heading) * back,
-      alt: p.alt + up,
-      heading: p.heading,
-      pitch: p.pitch * 0.55,
+      x: p.x - Math.sin(this.camHeading) * back + Math.cos(this.camHeading) * side,
+      y: p.y - Math.cos(this.camHeading) * back - Math.sin(this.camHeading) * side,
+      alt: p.alt + up - Math.abs(this.camRoll) * 10,
+      heading: this.camHeading,
+      pitch: this.camPitch * 0.62,
+      roll: this.camRoll, focal: this.focal, cockpit,
     };
     // While water is falling, tilt the chase camera down so the sheet
     // stays in frame below the aircraft instead of leaving the bottom.
@@ -53,6 +77,23 @@ export class Renderer {
     if (!cockpit) this.aircraft(cam, state);
     else this.cockpitFrame(state);
     if (state.aim && !p.onGround) this.aimMarker(cam, state);
+    // Firelight wash + cinematic vignette, tied to actual heat below.
+    const heat = clamp(state.heatBelow || 0, 0, 1.4);
+    if (heat > 0.04) {
+      const fg = ctx.createRadialGradient(W / 2, H * 0.72, 60, W / 2, H * 0.72, 640);
+      fg.addColorStop(0, `rgba(255,126,44,${0.16 * heat})`);
+      fg.addColorStop(1, 'rgba(255,90,30,0)');
+      ctx.fillStyle = fg; ctx.fillRect(0, 0, W, H);
+    }
+    if (!this.vignette) {  // pre-rendered once: full-screen gradients cost fps
+      this.vignette = document.createElement('canvas');
+      this.vignette.width = W; this.vignette.height = H;
+      const vc = this.vignette.getContext('2d');
+      const vg = vc.createRadialGradient(W / 2, H / 2, H * 0.42, W / 2, H / 2, H * 0.95);
+      vg.addColorStop(0, 'rgba(8,10,16,0)'); vg.addColorStop(1, 'rgba(8,10,16,0.3)');
+      vc.fillStyle = vg; vc.fillRect(0, 0, W, H);
+    }
+    ctx.drawImage(this.vignette, 0, 0);
   }
   sky(cam, mission) {
     const { ctx } = this;
@@ -71,7 +112,8 @@ export class Renderer {
     while (rel > Math.PI) rel -= Math.PI * 2;
     while (rel < -Math.PI) rel += Math.PI * 2;
     if (Math.abs(rel) < 1.15) {
-      const sx = W / 2 + Math.tan(rel) * 620, sy = horizon - 46 - dusk * 10;
+      const sx = W / 2 + Math.tan(rel) * cam.focal;
+      const sy = horizon - 46 - dusk * 10 + (sx - W / 2) * Math.sin(-cam.roll * 0.34);
       const glow = ctx.createRadialGradient(sx, sy, 4, sx, sy, 230);
       glow.addColorStop(0, 'rgba(255,214,150,0.95)');
       glow.addColorStop(0.25, 'rgba(255,160,90,0.45)');
@@ -89,7 +131,7 @@ export class Renderer {
       while (rel2 > Math.PI) rel2 -= Math.PI * 2;
       while (rel2 < -Math.PI) rel2 += Math.PI * 2;
       if (Math.abs(rel2) > 1.2) continue;
-      const sx = W / 2 + Math.tan(rel2) * 620;
+      const sx = W / 2 + Math.tan(rel2) * cam.focal;
       const sy = 40 + hash2(i, 47) * (horizon - 150);
       const s = 46 + hash2(i, 59) * 110;
       for (let k = 0; k < 5; k++) {
@@ -120,7 +162,7 @@ export class Renderer {
       ctx.beginPath(); ctx.moveTo(-40, L.base + 90);
       const peaks = [];
       for (let x = -40; x <= W + 40; x += 46) {
-        const worldA = cam.heading + Math.atan2(x - W / 2, 620);
+        const worldA = cam.heading + Math.atan2(x - W / 2, cam.focal);
         const n = Math.sin(worldA * 7 + li * 2.4) * 0.5 + Math.sin(worldA * 17 + li) * 0.32 + Math.sin(worldA * 31) * 0.18;
         const y = L.base - (0.35 + Math.abs(n)) * L.amp;
         peaks.push([x, y]); ctx.lineTo(x, y);
@@ -490,18 +532,26 @@ export class Renderer {
       // Curtain from the bomb doors to the falling head: narrow at the
       // hull, billowing wider as it drops, streaked and foam-edged.
       const top = { sx: W / 2, sy: H * 0.56 - this.dropBlend * 122 + 44 };
-      const botW = Math.min(150, Math.max(26, 105 * head.f * (0.55 + w.amount / 120)));
-      const topW = botW * 0.22;
-      for (const [scale, col] of [[1, 'rgba(126,196,238,0.3)'],
-                                  [0.66, 'rgba(178,226,250,0.4)'],
-                                  [0.36, 'rgba(236,252,255,0.52)']]) {
+      const botW = Math.min(118, Math.max(22, 84 * head.f * (0.55 + w.amount / 120)));
+      const topW = botW * 0.18;
+      for (const [scale, col] of [[1, 'rgba(126,196,238,0.26)'],
+                                  [0.66, 'rgba(178,226,250,0.36)'],
+                                  [0.36, 'rgba(236,252,255,0.5)']]) {
         ctx.fillStyle = col;
         ctx.beginPath();
         ctx.moveTo(top.sx - topW * scale, top.sy);
-        ctx.quadraticCurveTo(head.sx - botW * scale * 1.12, (top.sy + head.sy) / 2,
+        // Concave sides and a ragged lower edge: a falling band of water
+        // dispersing under gravity, never a smooth dome.
+        ctx.bezierCurveTo(top.sx - botW * scale * 0.34, top.sy + (head.sy - top.sy) * 0.38,
+          head.sx - botW * scale * 0.78, top.sy + (head.sy - top.sy) * 0.72,
           head.sx - botW * scale, head.sy);
-        ctx.quadraticCurveTo(head.sx, head.sy + botW * 0.22, head.sx + botW * scale, head.sy);
-        ctx.quadraticCurveTo(head.sx + botW * scale * 1.12, (top.sy + head.sy) / 2,
+        for (let i = 1; i <= 6; i++) {
+          const fx = head.sx - botW * scale + (2 * botW * scale) * i / 6;
+          const fy = head.sy + Math.sin(i * 2.7 + w.seed) * botW * 0.055 + botW * 0.03;
+          ctx.lineTo(fx, fy);
+        }
+        ctx.bezierCurveTo(head.sx + botW * scale * 0.78, top.sy + (head.sy - top.sy) * 0.72,
+          top.sx + botW * scale * 0.34, top.sy + (head.sy - top.sy) * 0.38,
           top.sx + topW * scale, top.sy);
         ctx.closePath(); ctx.fill();
       }
@@ -514,7 +564,7 @@ export class Renderer {
         ctx.stroke();
       }
       ctx.fillStyle = 'rgba(244,253,255,0.9)';
-      for (let i = 0; i < 22; i++) {
+      for (let i = 0; i < 46; i++) {
         const t = hash2(i, w.seed);
         const ex = top.sx + (head.sx - top.sx) * t +
           (hash2(w.seed, i) - 0.5) * 2 * (topW + (botW - topW) * t);
@@ -573,9 +623,14 @@ export class Renderer {
     const { ctx } = this;
     const p = state.plane;
     ctx.save();
-    ctx.translate(W / 2, H * 0.58 + p.pitch * 20 - this.dropBlend * 122);
+    // Diagonal-rear in a bank: the airframe slides opposite the turn and
+    // foreshortens, so flank, hull depth and wing thickness read in 3D.
+    const bank = p.scooping ? 0 : p.roll;
+    ctx.translate(W / 2 + bank * 54,
+      H * 0.58 + p.pitch * 26 - this.dropBlend * 122 + Math.abs(bank) * 14);
     ctx.rotate(-p.roll * 0.82);
-    ctx.scale(1.08, 1.08);
+    ctx.transform(1.08 * (1 - Math.abs(bank) * 0.1), bank * 0.1,
+      -bank * 0.16, 1.08, 0, 0);
     const IVORY = '#f4ecd8', IVORY_SH = '#c9b995', RED = '#c03924',
       RED_SH = '#8a2817', DARK = '#2e2b28';
     const agl = p.alt - terrainHeight(p.x, p.y);

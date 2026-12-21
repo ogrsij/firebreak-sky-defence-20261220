@@ -44,6 +44,18 @@ function ensureAudio() {
     audio = { ac, osc, gain };
   } catch (e) { audio = null; }
 }
+function chime() {
+  if (!audio) return;
+  const { ac } = audio;
+  for (const [freq, at] of [[880, 0], [1320, 0.14]]) {
+    const o = ac.createOscillator(); o.type = 'sine'; o.frequency.value = freq;
+    const g = ac.createGain();
+    g.gain.setValueAtTime(0.12, ac.currentTime + at);
+    g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + at + 0.42);
+    o.connect(g).connect(ac.destination);
+    o.start(ac.currentTime + at); o.stop(ac.currentTime + at + 0.45);
+  }
+}
 function whoosh() {
   if (!audio) return;
   const { ac } = audio;
@@ -249,7 +261,9 @@ function step(dt) {
   state.groundBelow = terrainHeight(p.x, p.y);
   state.heatBelow = heatUnder(p.x, p.y);
   const env = environment();
+  const wasFull = p.water >= p.tankCap - 0.01;
   p.step(dt, input, env);
+  if (!wasFull && p.water >= p.tankCap - 0.01) { say('TANK FULL — climb to the front', 2.8); chime(); }
   state.aim = p.water >= 8 && !p.onGround ? p.aimPoint(env) : null;
   // Falling water parcels.
   for (const w of state.parcels) {
@@ -267,7 +281,7 @@ function step(dt) {
       const killed = state.fire.dropWater(w.x, w.y, 150 + w.amount * 0.55,
         (w.amount / 55) * quality, w.amount);
       state.splashes.push({ x: w.x, y: w.y, t: state.time });
-      say(killed > 2 ? `Direct hit — ${killed} cells doused` : killed > 0 ? 'Splash on the edge' :
+      say(killed > 2 ? `DIRECT HIT — ${killed} ha doused` : killed > 0 ? `Edge hit — ${killed} ha doused` :
         'Missed the front — check the aim ring', 2.6);
       w.done = true;
     }
