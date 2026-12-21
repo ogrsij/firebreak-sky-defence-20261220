@@ -418,12 +418,16 @@ function frame(now) {
       ctx.fillText(state.touchMode ? 'PAUSED — tap ❚❚ to resume' : 'PAUSED — P to resume', W / 2, H / 2);
     }
     if (state.plane.onGround && state.plane.speed < 4 && state.timeLeft > state.mission.time - 8) {
+      // Portrait touch: the bottom band is thumb buttons, so the hint
+      // sits in the clear strip under the top row instead of over them.
+      const portraitTouch = state.touchMode && state.portrait;
+      const hy = portraitTouch ? 214 : H - 238;
       ctx.fillStyle = 'rgba(14,18,24,0.78)';
-      ctx.beginPath(); ctx.roundRect(W / 2 - 330, H - 238, 660, 54, 10); ctx.fill();
+      ctx.beginPath(); ctx.roundRect(W / 2 - 380, hy, 760, 54, 10); ctx.fill();
       ctx.fillStyle = '#ffe9bd'; ctx.font = '700 19px system-ui, sans-serif'; ctx.textAlign = 'center';
       ctx.fillText(state.touchMode
         ? 'Hold THR+ for full throttle · tap ▲ at 150 km/h · VIEW cockpit · DROP releases water'
-        : 'Hold W for full throttle · pull ↑ at 150 km/h · C cockpit · SPACE drop', W / 2, H - 204);
+        : 'Hold W for full throttle · pull ↑ at 150 km/h · C cockpit · SPACE drop', W / 2, hy + 34);
     }
   }
   requestAnimationFrame(frame);

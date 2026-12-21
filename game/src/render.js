@@ -269,7 +269,11 @@ export class Renderer {
         let rel = viewA + Math.PI / 2;
         while (rel > Math.PI) rel -= Math.PI * 2;
         while (rel < -Math.PI) rel += Math.PI * 2;
-        const spec = Math.exp(-rel * rel * 5.5) * (0.35 + nz * 0.65);
+        // Smooth wave glitter, not hash blocks: angular specular
+        // patches read as white polygons on the shore (v10).
+        const wave = 0.5 + 0.5 * Math.sin(wx * 0.021 + Math.sin(wy * 0.017) * 3.1) *
+          Math.sin(wy * 0.026 + Math.sin(wx * 0.013) * 2.4);
+        const spec = Math.exp(-rel * rel * 5.5) * (0.3 + wave * 0.7);
         col = mix(col, [255, 196, 128], clamp(spec, 0, 0.55));
       }
       else if (kind === 'runway') col = [88, 84, 80];
@@ -324,12 +328,23 @@ export class Renderer {
           ctx.quadraticCurveTo(gx2, q.sy - 3 * q.f, gx2 + step * q.f * 0.2, q.sy + Math.cos(ph) * 2);
           ctx.stroke();
         }
-        // Foam lace along the shoreline.
-        if (lakeFactor(c.cx, c.cy) > 0.8) {
-          ctx.strokeStyle = 'rgba(238,250,252,0.5)'; ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          c.pts.forEach((q, i) => i ? ctx.lineTo(q.sx, q.sy) : ctx.moveTo(q.sx, q.sy));
-          ctx.closePath(); ctx.stroke();
+        // Foam lace along the shoreline: short broken dashes hugging
+        // the water edge, never a closed white polygon outline (v10).
+        if (lakeFactor(c.cx, c.cy) > 0.82) {
+          ctx.lineCap = 'round';
+          for (let i = 0; i < c.pts.length; i++) {
+            const a = c.pts[i], b = c.pts[(i + 1) % c.pts.length];
+            for (let seg = 0; seg < 3; seg++) {
+              if (hash2(c.gx * 17 + i * 3 + seg, c.gy * 13) < 0.42) continue;
+              const t0 = seg / 3 + 0.06, t1 = seg / 3 + 0.26;
+              ctx.strokeStyle = `rgba(238,250,252,${0.16 + hash2(seg, c.gx + i) * 0.2})`;
+              ctx.lineWidth = Math.max(1, 2.2 * a.f);
+              ctx.beginPath();
+              ctx.moveTo(a.sx + (b.sx - a.sx) * t0, a.sy + (b.sy - a.sy) * t0);
+              ctx.lineTo(a.sx + (b.sx - a.sx) * t1, a.sy + (b.sy - a.sy) * t1);
+              ctx.stroke();
+            }
+          }
         }
       }
       // Varied pines on near forest; charred trunks where burned, dark wet
@@ -347,31 +362,35 @@ export class Renderer {
             if (!q) continue;
             const r = Math.max(1.2, (6 + hash2(dI, c.gx) * 12) * q.f);
             const hv = hash2(dI * 3, c.gy);
-            // Spruce dark, pine mid, larch olive, a few autumn crowns.
-            const tone = hv > 0.93 ? [146, 96, 44] : hv > 0.78 ? [96, 124, 54] :
-              mix([18, 54, 30], [82, 126, 56], hv);
+            // Conifer forest throughout: spruce dark to pine mid to
+            // larch olive. Round broadleaf crowns read as polka dots /
+            // eggs at screenshot size (v10), so every crown is a spire.
+            const tone = hv > 0.86 ? [96, 124, 54] :
+              mix([16, 50, 28], [72, 116, 52], hv);
             // Long dusk shadow thrown east of every crown.
             ctx.fillStyle = 'rgba(14,34,22,0.34)';
             ctx.beginPath();
             ctx.ellipse(q.sx + r * 0.9, q.sy + r * 0.12, r * 1.15, r * 0.3, 0, 0, 7);
             ctx.fill();
-            ctx.fillStyle = css(mix(tone, [150, 160, 150], fog), 0.94);
-            ctx.beginPath();
-            if (hv > 0.78) {                       // rounded broadleaf crown
-              ctx.ellipse(q.sx, q.sy - r * 0.72, r * 0.85, r * 0.78, 0, 0, 7);
-            } else {                                // conifer spire, slight lean
-              const lean2 = (hash2(dI, c.gy * 3) - 0.5) * r * 0.5;
-              ctx.moveTo(q.sx + lean2, q.sy - r * (1.35 + hv * 0.7));
-              ctx.quadraticCurveTo(q.sx - r * 0.8, q.sy - r * 0.4, q.sx - r * 0.72, q.sy);
-              ctx.lineTo(q.sx + r * 0.72, q.sy);
-              ctx.quadraticCurveTo(q.sx + r * 0.8, q.sy - r * 0.4, q.sx + lean2, q.sy - r * (1.35 + hv * 0.7));
-            }
-            ctx.closePath(); ctx.fill();
-            // Sunlit rim on the west edge.
-            ctx.fillStyle = 'rgba(255,196,128,0.28)';
-            ctx.beginPath();
-            ctx.ellipse(q.sx - r * 0.42, q.sy - r * 0.8, r * 0.3, r * 0.55, 0.3, 0, 7);
-            ctx.fill();
+            // Tiered conifer silhouette: three jagged skirts narrowing
+            // to a spire, shaded east / lit west, never a round blob.
+            const lean2 = (hash2(dI, c.gy * 3) - 0.5) * r * 0.44;
+            const topY = q.sy - r * (1.7 + hv * 0.9);
+            const skirt = (sideSign, col) => {
+              ctx.fillStyle = col;
+              ctx.beginPath();
+              ctx.moveTo(q.sx + lean2, topY);
+              for (let k = 1; k <= 3; k++) {
+                const fy = topY + (q.sy - topY) * k / 3;
+                const fw = r * (0.2 + k * 0.21) * sideSign;
+                ctx.lineTo(q.sx + lean2 * (1 - k / 3) + fw, fy - r * 0.16);
+                ctx.lineTo(q.sx + lean2 * (1 - k / 3) + fw * 0.62, fy);
+              }
+              ctx.lineTo(q.sx, q.sy);
+              ctx.closePath(); ctx.fill();
+            };
+            skirt(-1, css(mix(mix(tone, [255, 190, 120], 0.16), [150, 160, 150], fog), 0.95));
+            skirt(1, css(mix(mix(tone, [8, 30, 18], 0.34), [130, 140, 132], fog), 0.95));
           }
         }
         const cluster = hash2(Math.floor(c.gx / 3), Math.floor(c.gy / 3));
@@ -402,15 +421,24 @@ export class Renderer {
           ctx.beginPath(); ctx.moveTo(base.sx, base.sy); ctx.lineTo(base.sx, base.sy - th * 0.22); ctx.stroke();
           const green = fs === 3 ? [24, 62, 44] : mix([26, 72, 38], [64, 116, 52], variety);
           const lit = mix(green, [150, 168, 92], 0.32);
-          const tiers = variety > 0.66 ? 2 : 3;
+          const tiers = 3;
           for (let k = 0; k < tiers; k++) {
-            const ty2 = base.sy - th * (0.18 + k * 0.27);
-            const tw = th * (0.34 - k * 0.075) * (variety > 0.66 ? 1.25 : 1);
-            const topY = ty2 - th * 0.34;
-            ctx.fillStyle = css(mix(green, [150, 120, 110], fog));
-            ctx.beginPath(); ctx.moveTo(base.sx, topY); ctx.lineTo(base.sx - tw, ty2); ctx.lineTo(base.sx + tw * 0.25, ty2); ctx.closePath(); ctx.fill();
-            ctx.fillStyle = css(mix(lit, [170, 140, 124], fog));
-            ctx.beginPath(); ctx.moveTo(base.sx, topY); ctx.lineTo(base.sx + tw, ty2); ctx.lineTo(base.sx + tw * 0.25, ty2); ctx.closePath(); ctx.fill();
+            const ty2 = base.sy - th * (0.16 + k * 0.26);
+            const tw = th * (0.3 - k * 0.07);
+            const topY = ty2 - th * 0.36;
+            // Jagged skirt edges (branch notches) instead of clean
+            // triangles, west tier sunlit, east tier in shade.
+            const tier = (sign, col) => {
+              ctx.fillStyle = col;
+              ctx.beginPath(); ctx.moveTo(base.sx, topY);
+              ctx.lineTo(base.sx + sign * tw * 0.55, ty2 - th * 0.13);
+              ctx.lineTo(base.sx + sign * tw * 0.4, ty2 - th * 0.1);
+              ctx.lineTo(base.sx + sign * tw, ty2);
+              ctx.lineTo(base.sx + sign * tw * 0.2, ty2);
+              ctx.closePath(); ctx.fill();
+            };
+            tier(-1, css(mix(lit, [170, 140, 124], fog)));
+            tier(1, css(mix(green, [150, 120, 110], fog)));
           }
         }
       }
@@ -583,20 +611,30 @@ export class Renderer {
           ctx.closePath(); ctx.fill();
         }
       }
-      // Orange firelight thrown onto the surrounding forest floor.
-      const glow = ctx.createRadialGradient(base.sx, base.sy, 1, base.sx, base.sy, s * 2.1);
-      glow.addColorStop(0, 'rgba(255,158,54,0.8)');
-      glow.addColorStop(0.45, 'rgba(244,104,34,0.42)');
+      // Orange firelight on the forest floor, feathered to nothing at
+      // every edge: the gradient is drawn in squashed space so its
+      // falloff matches the ellipse (a circular gradient clipped by a
+      // flat ellipse left a hard orange oval, v10).
+      ctx.save();
+      ctx.translate(base.sx, base.sy); ctx.scale(1, 0.26);
+      const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, s * 2.3);
+      glow.addColorStop(0, 'rgba(255,158,54,0.72)');
+      glow.addColorStop(0.4, 'rgba(244,104,34,0.36)');
+      glow.addColorStop(0.75, 'rgba(232,84,28,0.13)');
       glow.addColorStop(1, 'rgba(255,90,30,0)');
       ctx.fillStyle = glow;
-      ctx.beginPath(); ctx.ellipse(base.sx, base.sy, s * 2.1, s * 0.55, 0, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.arc(0, 0, s * 2.3, 0, 7); ctx.fill();
+      ctx.restore();
       // Lit smoke base: the underside of the column catches the fire.
-      const under = ctx.createRadialGradient(base.sx, base.sy - s * 1.6, 1,
-        base.sx, base.sy - s * 1.6, s * 1.5);
-      under.addColorStop(0, 'rgba(255,140,64,0.34)');
+      ctx.save();
+      ctx.translate(base.sx, base.sy - s * 1.6); ctx.scale(1, 0.6);
+      const under = ctx.createRadialGradient(0, 0, 1, 0, 0, s * 1.6);
+      under.addColorStop(0, 'rgba(255,140,64,0.32)');
+      under.addColorStop(0.65, 'rgba(255,110,44,0.12)');
       under.addColorStop(1, 'rgba(255,110,44,0)');
       ctx.fillStyle = under;
-      ctx.beginPath(); ctx.ellipse(base.sx, base.sy - s * 1.6, s * 1.5, s * 0.9, 0, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.arc(0, 0, s * 1.6, 0, 7); ctx.fill();
+      ctx.restore();
       // Flame body: many small curved tongues merged into one irregular
       // silhouette per layer, dark red shell to white-hot core.
       const layers = [
@@ -821,7 +859,9 @@ export class Renderer {
     if (!q || raw.fwd < 18) { dx = clamp(raw.right, -1, 1) * 0.6; dy = 1; }
     else { dx = q.sx - W / 2; dy = q.sy - H * 0.42; }
     const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
-    const cx = clamp(W / 2 + dx * 430, 110, W - 110);
+    // Keep the cue clear of the touch button stacks on both margins.
+    const cx = clamp(W / 2 + dx * 430, state.touchMode ? 190 : 110,
+      state.touchMode ? W - 190 : W - 110);
     const cy = clamp(H * 0.42 + dy * 210, 110, panelTop - 34);
     const dist = Math.round(Math.hypot(state.aim.x - state.plane.x,
       state.aim.y - state.plane.y));
@@ -1152,6 +1192,23 @@ export class Renderer {
     sunWash.addColorStop(1, 'rgba(70,90,140,0.16)');
     ctx.fillStyle = sunWash;
     hullPath(); ctx.fill();   // warm metal skin, hull only
+    // Deep flank shade on the away side + a hard specular line along
+    // the wing leading edges: depth and metal, not flat paint (v11).
+    const flankShade = ctx.createLinearGradient(-22, 0, 22, 0);
+    flankShade.addColorStop(0, 'rgba(255,190,120,0.10)');
+    flankShade.addColorStop(0.55, 'rgba(60,50,40,0)');
+    flankShade.addColorStop(1, 'rgba(46,40,34,0.34)');
+    ctx.fillStyle = flankShade;
+    hullPath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,244,218,0.75)'; ctx.lineWidth = 2;
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(side * 14, -31); ctx.lineTo(side * 146, -45); ctx.stroke();
+      ctx.strokeStyle = 'rgba(120,100,74,0.65)'; ctx.lineWidth = 2.6;
+      ctx.beginPath();   // wing thickness: shaded underside lip
+      ctx.moveTo(side * 148, -26); ctx.lineTo(side * 14, 2); ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,244,218,0.75)'; ctx.lineWidth = 2;
+    }
     ctx.restore();
   }
   cockpitFrame(state) {

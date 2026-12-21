@@ -78,9 +78,12 @@ export function drawHud(ctx, state) {
   // portrait the bottom band belongs to thumb-sized buttons, so the
   // instrument panels give way to one compact strip under the mission.
   if (portraitTouch) {
-    panel(ctx, 18, 112, 348, 54);
-    text(ctx, `SPD ${Math.round(p.speed * 3.6)}  AGL ${agl}  WATER ${Math.round(p.water / p.tankCap * 100)}%  DMG ${p.damageTotal()}%`,
-      34, 147, 19, INK, 'left', 800);
+    // Two short lines inside the panel: one long line overflowed the
+    // frame and ran under the MENU button (v10 portrait check).
+    panel(ctx, 18, 112, 348, 86);
+    text(ctx, `SPD ${Math.round(p.speed * 3.6)} km/h   AGL ${agl} m`, 34, 146, 20, INK, 'left', 800);
+    text(ctx, `WATER ${Math.round(p.water / p.tankCap * 100)}%   DMG ${p.damageTotal()}%`,
+      34, 180, 20, p.scooping ? BLUE : INK, 'left', 800);
   }
   if (!cockpit && !portraitTouch) { panel(ctx, 18, H - 150, 386, 132);
   gauge(ctx, 84, H - 92, 42, p.speed * 3.6 / 300, 'SPD km/h', String(Math.round(p.speed * 3.6)), INK);
@@ -157,7 +160,10 @@ export function drawHud(ctx, state) {
     // After a real landing the END button finishes the mission, so touch
     // players never need the Enter key.
     if (p.onGround && p.speed < 6 && state.sortie && state.sortie.tookOff && state.sortie.landedAfter)
-      btn('end', W / 2 - 110, H - 240, 'END MISSION', 220);
+      // Portrait: sit in the clear band above the thumb buttons, never
+      // over them; landscape keeps the centred spot above the gauges.
+      btn('end', W / 2 - 150, portraitTouch ? 282 : H - 240, 'END MISSION',
+        portraitTouch ? 300 : 220, portraitTouch ? 84 : 52, portraitTouch ? 32 : 17);
   }
 }
 function bar(ctx, x, y, w, h, frac, col, label) {
